@@ -73,16 +73,21 @@ export function focusables(element) {
  * or `focusLast()`, on the DOM the first (or last) element Tab reaches
  * below it. Returns whether one took the focus; false for a worker's
  * Handle (the main thread holds the elements) or when none is inside.
+ * `options` are the DOM's focus options, handed to the element's `focus`:
+ * `{ preventScroll: true }` leaves every scrolling box where it is (content
+ * focused while it moves in from outside its box); a canvas scrolls nothing
+ * on a focus.
  * @param {any} node a primitive's ref
  * @param {boolean} [last]
+ * @param {{ preventScroll?: boolean }} [options]
  */
-export function $focus(node, last = false) {
+export function $focus(node, last = false, options) {
   if (node == null || typeof node !== 'object') return false;
   if (typeof node.focusFirst === 'function') return (last ? node.focusLast() : node.focusFirst()) === true;
   const list = focusables(node);
   if (list.length === 0) return false;
   const target = list[last ? list.length - 1 : 0];
-  target.focus();
+  target.focus(options);
   const root = typeof target.getRootNode === 'function' ? target.getRootNode() : target.ownerDocument;
   return (root?.activeElement ?? target.ownerDocument?.activeElement) === target;
 }

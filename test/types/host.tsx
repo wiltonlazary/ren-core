@@ -68,7 +68,9 @@ void (<Shape shapes={[{ kind: 'oval', x: 0, y: 0, right: 10, bottom: 10, fill: {
 // @ts-expect-error a fill is a color or a gradient
 void (<Shape shapes={[{ kind: 'rect', fill: { linear: 'left' } }]} />);
 // The first or last focusable inside a ref.
-const focused: boolean = $focus(null) || $focus({}, true);
+const focused: boolean = $focus(null) || $focus({}, true) || $focus({}, false, { preventScroll: true });
+// @ts-expect-error the DOM's focus options only
+void $focus({}, false, { scroll: false });
 void focused;
 // Root-wide keys.
 const Spot = () => {

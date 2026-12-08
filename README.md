@@ -377,7 +377,10 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   inside it is removed or hidden, the trap, still there, takes the focus back (its
   first focusable, else itself when it has a `tabIndex`); a component (a Modal, a
   FocusTrap) focuses one inside first with `$focus(ref)` (`$focus(ref,
-  true)`: the last), which returns whether one took the focus: a canvas
+  true)`: the last; `$focus(ref, false, { preventScroll: true })`: the DOM's
+  focus options, so that no box scrolls to content focused while it moves in
+  from outside its box; a canvas scrolls nothing on a focus), which returns
+  whether one took the focus: a canvas
   item's own `focusFirst()`/`focusLast()` (the items Tab reaches inside it,
   in document order), on the DOM the first or last element Tab reaches below
   it: an editable element and a `details`' first `summary` too, nothing

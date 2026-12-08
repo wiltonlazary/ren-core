@@ -50,6 +50,27 @@ describe('ren-core $focus', () => {
     assert.equal(document.activeElement?.id, 'legend');
   });
 
+  it("hands its options to the DOM element's focus: preventScroll, or none", t => {
+    const window = new Window();
+    closeAfter(t, () => window.happyDOM.close());
+    const document = window.document;
+    const box = document.createElement('div');
+    box.innerHTML = '<button id="a">a</button><button id="b">b</button>';
+    document.body.appendChild(box);
+    /** @type {any[][]} */
+    const calls = [];
+    for (const el of box.querySelectorAll('button')) {
+      const focus = el.focus;
+      el.focus = (/** @type {any[]} */ ...given) => (calls.push([el.id, ...given]), focus.apply(el, given));
+    }
+    assert.equal($focus(box, false, { preventScroll: true }), true);
+    assert.equal(document.activeElement?.id, 'a');
+    assert.equal($focus(box, true, { preventScroll: true }), true);
+    assert.equal(document.activeElement?.id, 'b');
+    assert.equal($focus(box), true);
+    assert.deepEqual(calls, [['a', { preventScroll: true }], ['b', { preventScroll: true }], ['a', undefined]]);
+  });
+
   it("asks a canvas item to focus its own, and does nothing for what has neither", () => {
     /** @type {string[]} */
     const calls = [];
