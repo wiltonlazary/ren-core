@@ -1066,10 +1066,14 @@ share that storage:
   its own; else it looks again every `poll` (100 ms). A claim found expired
   at the settle's end (a slowed tab's settle outlasted it) is written again
   and settled once more before it is held. A lease lasts `ttl`
-  (15 s) and is renewed every third of that while the callback runs, so a
-  tab closed holding the lock frees it once its lease expires. One root's
-  requests of a lock run in turn. The three waits are fields of
-  `locker.lease`, in milliseconds.
+  (15 s) and is renewed every third of that while the callback runs. One
+  root's requests of a lock run in turn.
+- In a hidden page a lease lasts `away` (90 s): a browser runs the timers of
+  a page long hidden once a minute, so its renewals come that late. A page
+  that goes (closed, or left for another) frees its locks at once, at its
+  `pagehide`; one that crashed, once its lease expires.
+- `settle`, `poll`, `ttl` and `away` are fields of `locker.lease`, in
+  milliseconds.
 - The callback gets `{ name, mode: 'exclusive' }`. `ifAvailable: true`
   calls it with null when the lock is held or awaited. A `signal` that
   aborts while the request waits rejects it with the signal's reason.
@@ -1078,7 +1082,7 @@ share that storage:
   What the storage refuses (it is full) rejects the request.
 - `query()` gives the locks any tab holds and the requests of this root
   that wait; another tab's waiting requests are not known.
-- It excludes while a holder's timers run at least once per `ttl`: a tab
+- It excludes while a holder's timers run at least once per lease: a tab
   suspended for longer while it holds loses the lock to another tab, its
   callback still running. It is told at its next renewal: a renewal that
   finds the lease no longer its own (another tab's, or removed) rejects the

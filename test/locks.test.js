@@ -237,6 +237,69 @@ describe('a root without a lock manager', () => {
     assert.deepEqual(seen, ['a in', 'a out', 'b in']);
   });
 
+  /** A page as the leases see it: a document shown or hidden, and its `pagehide`. */
+  const page = () => {
+    const view = /** @type {any} */ (new EventTarget());
+    view.document = { visibilityState: 'visible' };
+    return view;
+  };
+  /** A root of id `app` in the page `view`, over `backing`, with no lock manager. @param {import('node:test').TestContext} t @param {Memory} backing @param {any} view */
+  const open = (t, backing, view) => {
+    /** @type {any} */
+    const doc = { defaultView: view, createElement: (/** @type {string} */ tag) => Tree().element(tag, null, null) };
+    const root = Root({ id: 'app', renderer: Tree(), target: /** @type {any} */ ({ ownerDocument: doc, appendChild() {} }), storage: backing, locks: null, children: 'tab' });
+    t.after(() => $dispose(root));
+    const locker = $lookup(root, Locks);
+    const lease = /** @type {NonNullable<typeof locker.lease>} */ (locker.lease);
+    lease.settle = 2;
+    lease.poll = 1;
+    return { root, locker, lease };
+  };
+  const until = (/** @type {Memory} */ backing) => Number((backing.getItem(KEY) ?? '0 ').split(' ')[0]);
+
+  it('a hidden page writes leases that outlast timers run once a minute, and short ones again once shown', async t => {
+    const backing = new Memory();
+    const view = page();
+    const { locker, lease } = open(t, backing, view);
+    // Renewed every 5 ms; the lease of a page on view lasts 15 ms.
+    lease.ttl = 15;
+    const hold = gate();
+    let held = false;
+    const one = locker.request('refresh', () => ((held = true), hold.promise));
+    await reached(() => held);
+    assert.ok(until(backing) - Date.now() <= 15, 'on view: the short term, so a page that crashed frees the lock soon');
+    view.document.visibilityState = 'hidden';
+    await reached(() => until(backing) - Date.now() > 60000);
+    view.document.visibilityState = 'visible';
+    await reached(() => until(backing) - Date.now() <= 15);
+    hold.resolve();
+    await one;
+    assert.equal(backing.getItem(KEY), null);
+  });
+
+  it('a page that goes frees the locks it holds at once, and tells a holder that comes back', async t => {
+    const backing = new Memory();
+    const view = page();
+    const a = open(t, backing, view);
+    const b = tab(t, backing);
+    a.lease.ttl = 30;
+    view.document.visibilityState = 'hidden';
+    let held = false;
+    const one = a.locker.request('refresh', () => ((held = true), new Promise(() => {})));
+    // It comes back (from the browser's page cache) to a lock no longer its own.
+    const told = assert.rejects(one, { name: 'AbortError' });
+    await reached(() => held);
+    view.dispatchEvent(new Event('pagehide'));
+    assert.equal(backing.getItem(KEY), null, 'released as the page goes');
+    assert.equal(await b.locker.request('refresh', async () => 'taken'), 'taken');
+    await told;
+    // The root gone, its page is followed no more.
+    $dispose(a.root);
+    backing.setItem(KEY, `${Date.now() + 1000} ${a.lease.holder}`);
+    view.dispatchEvent(new Event('pagehide'));
+    assert.notEqual(backing.getItem(KEY), null);
+  });
+
   it('releases the lock when the callback throws or rejects, and rejects with it', async t => {
     const backing = new Memory();
     const [a, b] = [tab(t, backing), tab(t, backing)];

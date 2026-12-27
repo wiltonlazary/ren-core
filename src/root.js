@@ -134,7 +134,7 @@ function start(spec, element, deliver, fallback) {
   const locker = new Locker(id, locks);
   // Without a lock manager, the locks are leases in the storage backing; a
   // worker's root has its own Locker, over the worker's lock manager alone.
-  const lease = locks === null && backing != null && runtime === 'direct' ? new Lease(id, backing) : null;
+  const lease = locks === null && backing != null && runtime === 'direct' ? new Lease(id, backing, view ?? globalThis) : null;
   locker.lease = lease;
   const nested = deliver !== null;
   const props = $unowned(R, () => $writable($signal(R, /** @type {any} */ (spec.props))));
@@ -161,6 +161,8 @@ function start(spec, element, deliver, fallback) {
   let owned = false;
   /** @type {(() => void) | null} */
   let unlisten = null;
+  /** @type {(() => void) | null} */
+  let unfollow = null;
   let done = false;
   // A renderer that serves a live root and refuses this one is that root's:
   // this root's teardown leaves it open.
@@ -173,6 +175,7 @@ function start(spec, element, deliver, fallback) {
     if (connection !== null) connection.close();
     if (owned && port !== null) end(port);
     if (unlisten !== null) unlisten();
+    if (unfollow !== null) unfollow();
     if (!refused && renderer.close) renderer.close();
     const left = (serving.get(renderer) ?? 1) - 1;
     if (left > 0) serving.set(renderer, left);
@@ -190,6 +193,7 @@ function start(spec, element, deliver, fallback) {
   $cleanup($scope(R, null), teardown);
   try {
     if (shelf !== null && view !== null) unlisten = shelf.listen(view);
+    if (lease !== null) unfollow = lease.follow();
     let container = host;
     if (renderer.open) {
       try {

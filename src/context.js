@@ -235,10 +235,13 @@ function token() {
  * written again and settled once more before it is held. A lease
  * lasts `ttl` milliseconds from the moment it is held and is renewed every
  * third of that while its callback runs, so a holder that vanished (a tab
- * closed) frees the lock once its lease expires; the callback's end removes
- * it. Requests of one lock made through one Lease run in turn.
+ * crashed) frees the lock once its lease expires; the callback's end removes
+ * it, and so does the page as it goes (`pagehide`). A hidden page's leases
+ * last `away` milliseconds instead: a browser runs the timers of a page long
+ * hidden once a minute. Requests of one lock made through one Lease run in
+ * turn.
  *
- * It excludes as long as a holder's timers run at least once per `ttl` and
+ * It excludes as long as a holder's timers run at least once per lease and
  * the tabs read one clock: a tab frozen for longer while it holds (a
  * suspended page) loses the lock to another tab while its callback still
  * runs; its next renewal that finds the lease no longer its own rejects the
@@ -250,17 +253,20 @@ function token() {
  * another tab takes the expired claim at the instant it is renewed.
  */
 export class Lease {
-  /** @param {string} id the root's id @param {Backing} backing */
-  constructor(id, backing) {
+  /** @param {string} id the root's id @param {Backing} backing @param {any} [page] the window the root is in, or null */
+  constructor(id, backing, page = null) {
     /** The lock names, as a lock manager would hold them. */
     this.names = `ren:${id}:`;
     /** The leases' keys in the backing. */
     this.prefix = `ren-lock:${id}:`;
     this.backing = backing;
+    this.page = page;
     /** This Lease among those of other tabs. */
     this.holder = token();
     /** How long a lease lasts without a renewal, in milliseconds. */
     this.ttl = 15000;
+    /** How long a lease a hidden page writes lasts, in milliseconds: past the minute between its timers. */
+    this.away = 90000;
     /** How long a request waits for a lease written at the same moment, in milliseconds. */
     this.settle = 50;
     /** How often a request looks again at a lease another holder has, in milliseconds. */
@@ -289,9 +295,10 @@ export class Lease {
     return lease !== null && lease.holder !== this.holder && lease.until > Date.now();
   }
 
-  /** Writes this holder's lease under `key`, lasting `ttl` from now. @param {string} key */
+  /** Writes this holder's lease under `key`, lasting `ttl` from now (`away` in a hidden page). @param {string} key */
   write(key) {
-    this.backing.setItem(key, `${Date.now() + this.ttl} ${this.holder}`);
+    const term = this.page?.document?.visibilityState === 'hidden' ? Math.max(this.ttl, this.away) : this.ttl;
+    this.backing.setItem(key, `${Date.now() + term} ${this.holder}`);
   }
 
   /** Removes the lease under `key` while it is this holder's; a backing that refuses leaves it to expire. @param {string} key */
@@ -301,6 +308,26 @@ export class Lease {
     } catch {
       // The lease expires by itself.
     }
+  }
+
+  /** Removes every lease written here and still its own, held or asked for. */
+  leave() {
+    for (const ask of this.asks) this.release(ask.key);
+    for (const key of this.renewals.keys()) this.release(key);
+  }
+
+  /**
+   * Removes the leases as the page goes (`pagehide`), so another tab takes
+   * the locks at once. A page that comes back (from the browser's page
+   * cache) finds them gone: its next renewal tells the holder, and a request
+   * that waits asks again. Returns the function that stops.
+   */
+  follow() {
+    const page = this.page;
+    if (typeof page?.addEventListener !== 'function') return () => {};
+    const leave = () => this.leave();
+    page.addEventListener('pagehide', leave);
+    return () => page.removeEventListener('pagehide', leave);
   }
 
   /**
@@ -457,15 +484,10 @@ export class Lease {
    */
   close() {
     this.closed = true;
-    for (const ask of this.asks) {
-      clearTimeout(ask.timer);
-      this.release(ask.key);
-    }
+    this.leave();
+    for (const ask of this.asks) clearTimeout(ask.timer);
     this.asks.clear();
-    for (const [key, renewal] of this.renewals) {
-      clearInterval(renewal);
-      this.release(key);
-    }
+    for (const renewal of this.renewals.values()) clearInterval(renewal);
     this.renewals.clear();
   }
 }
