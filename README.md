@@ -424,7 +424,7 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   removed as `$keys`'s handler is. The Host hears it as `listen(container,
   'presses', handler)`.
 - **Moves.** `$moves(node, handler)`, called in a component with a
-  primitive's node (a ref) of its root's host, hears that node's border box
+  primitive's node (a ref) of its root, hears that node's border box
   change place in its surface, whatever moved it: a scroll, a layout shift
   (the content above it growing), a transform, an animation. The event is
   `{ type: 'move', x, y, target }`, the new place as
@@ -439,7 +439,7 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   as events, merged within a burst. The Host hears it as
   `listen(node, 'move', handler)`.
 - **Sizes.** `$resizes(node, handler)`, called in a component with a
-  primitive's node (a ref) of its root's host, or an accessor of one
+  primitive's node (a ref) of its root, or an accessor of one
   (listened to again as it changes; null: none), hears that node's border
   box change size, as `onResize` does for a node the component makes and as
   a ResizeObserver: `{ type: 'resize', width, height, target }`, after each

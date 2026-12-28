@@ -281,6 +281,49 @@ describe('ren-core $moves', () => {
   });
 });
 
+describe('a node of any view of its root', () => {
+  /** What follows a node: the hook, the event the host sends. @type {[string, (node: any, heard: () => void) => void, string][]} */
+  const HOOKS = [
+    ['$moves', (node, heard) => void $moves(node, heard), 'move'],
+    ['$resizes', (node, heard) => void $resizes(node, heard), 'resize'],
+    ['$resizes of an accessor', (node, heard) => void $resizes(() => node, heard), 'resize'],
+  ];
+  for (const [name, follow, type] of HOOKS)
+    it(`${name} hears a node of the second view, on another host or once the first view is gone`, () => {
+      for (const gone of [false, true]) {
+        const [first, second] = [Tree(), Tree()];
+        // Each tells its own nodes from the other's, as two renderers do.
+        for (const H of [first, second]) {
+          const made = new WeakSet();
+          const { element, owns } = H;
+          H.element = (tag, props, parent) => {
+            const n = element(tag, props, parent);
+            made.add(n);
+            return n;
+          };
+          H.owns = value => owns(value) && made.has(value);
+        }
+        const R = Root('main');
+        const heard = $signal(R, 0);
+        /** @type {any} */
+        let target = null;
+        const Follow = () => {
+          follow(target, () => $write(heard, $read(heard) + 1));
+          return <View />;
+        };
+        const boxes = [first, second].map(H => H.element('box', null, null));
+        const leave = mount(first, () => <View />, boxes[0], { root: R });
+        if (gone) leave();
+        const dispose = mount(second, () => <View><View ref={n => (target = n)} /><Follow />{heard}</View>, boxes[1], { root: R });
+        target.on[type]({ type, target });
+        assert.equal(text(boxes[1]), '1', gone ? 'the first view gone' : 'beside the first view');
+        dispose();
+        assert.equal(target.on[type], undefined, 'removed with its owner');
+        if (!gone) leave();
+      }
+    });
+});
+
 describe('ren-core $resizes', () => {
   it("hears a node's sizes through the host's `resize` listener on it, while its owner lives", () => {
     const H = Tree();

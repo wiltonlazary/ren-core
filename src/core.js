@@ -2807,7 +2807,7 @@ export function $presses(handler) {
  * Hears every move of a node's border box in its surface while the
  * caller's owner lives, whatever moved it: a scroll, a layout shift (the
  * content above it growing), a transform or an animation.
- * `node` is a primitive's node (a ref) of the running root's host. The
+ * `node` is a primitive's node (a ref) of the running root. The
  * event is `{ type: 'move', x, y, target }`, its new place as
  * `getBoundingClientRect()` gives it, after each change of `x` or `y`
  * from where it was when the listening started (a change of size alone is
@@ -2821,10 +2821,7 @@ export function $presses(handler) {
  */
 export function $moves(node, handler) {
   const R = $active();
-  const place = places.get(R);
-  if (place === undefined) throw new Error('REN: $moves needs a mounted view of this root');
-  if (!place.H.owns(node)) throw new Error("REN: $moves needs a node of its root's host");
-  return hear(R, place.H, node, 'move', handler);
+  return hear(R, hostOf(R, $surface(), node, '$moves'), node, 'move', handler);
 }
 
 /**
@@ -2844,17 +2841,8 @@ export function $moves(node, handler) {
  */
 export function $resizes(node, handler) {
   const R = $active();
-  const place = places.get(R);
-  if (place === undefined) throw new Error('REN: $resizes needs a mounted view of this root');
-  const H = place.H;
-  /** @param {any} n */
-  const owned = n => {
-    if (!H.owns(n)) throw new Error("REN: $resizes needs a node of its root's host");
-  };
-  if (typeof node !== 'function') {
-    owned(node);
-    return hear(R, H, node, 'resize', handler);
-  }
+  const H = $surface();
+  if (typeof node !== 'function') return hear(R, hostOf(R, H, node, '$resizes'), node, 'resize', handler);
   // The owner and context of the call, for a node the accessor gives later.
   const owner = $owner(R);
   const context = R.ctx;
@@ -2862,10 +2850,22 @@ export function $resizes(node, handler) {
   // when the target changes or the watch stops, so the owner holds none.
   const watch = $watch(R, node, n => {
     if (n == null) return undefined;
-    owned(n);
-    return hear(R, H, n, 'resize', handler, owner, context, false);
+    return hear(R, hostOf(R, H, n, '$resizes'), n, 'resize', handler, owner, context, false);
   });
   return watch.stop;
+}
+
+/**
+ * The host whose node `node` is: `H`, the running view's, else that of the
+ * root's first view (a node of one view followed from another).
+ * @param {import('rrx-core/core').Graph} R @param {Host} H @param {any} node @param {string} name the hook that needs it
+ * @returns {Host}
+ */
+function hostOf(R, H, node, name) {
+  if (H.owns(node)) return H;
+  const first = places.get(R)?.H;
+  if (first === undefined || !first.owns(node)) throw new Error(`REN: ${name} needs a node of its root's host`);
+  return first;
 }
 
 /**
