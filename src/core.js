@@ -2501,9 +2501,9 @@ export function Render(props) {
 
 /**
  * Renders `children` into `into`, a container elsewhere (the host's portal
- * layer by default), in the order portals open; they close with their
- * owner, taking every node they hold there, what their regions showed after
- * they opened too.
+ * layer by default), in the order portals open, one inside another after it;
+ * they close with their owner, taking every node they hold there, what their
+ * regions showed after they opened too.
  * @param {{ into?: any, children?: any }} props
  */
 export function Portal(props) {
@@ -2515,14 +2515,20 @@ export function Portal(props) {
   const nodes = [];
   // Handlers delegate from the portal's target too.
   const detach = H.attach !== undefined ? H.attach(target) : null;
+  /** @type {any} */
+  let place = null;
   try {
+    // Its place, held while its children are built: a portal among them opens after it.
+    H.insert(target, (place = H.marker()), null);
     at(target, () => $enter(scope, () => resolve(R, H, props.children, nodes, false)));
-    for (const n of nodes) H.insert(target, n, null);
+    for (const n of nodes) H.insert(target, n, place);
+    H.remove(target, place);
   } catch (error) {
     // Children that throw, or a target that refuses one, leave nothing open:
-    // the nodes in, the scope, the target as a delegation root.
+    // the nodes in, its place, the scope, the target as a delegation root.
     try {
       for (const n of nodes) if (H.parent(n) === target) H.remove(target, n);
+      if (place !== null && H.parent(place) === target) H.remove(target, place);
       $stop(scope);
     } finally {
       if (detach !== null) detach();

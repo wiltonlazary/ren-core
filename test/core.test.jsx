@@ -252,6 +252,44 @@ describe('ren-core without a renderer package', () => {
     assert.equal(layer.children.length, 0);
   });
 
+  it('opens a portal inside another after it, built with it or later', () => {
+    const H = Tree();
+    const R = Root('main');
+    const open = $signal(R, true);
+    const more = $signal(R, true);
+    const box = H.element('box', null);
+    const layer = H.layer();
+    const order = () => layer.children.map(c => c.tag).filter(t => !t.startsWith('#')).join(' ');
+    const dispose = mount(H, () => (
+      <outer>
+        <Show when={open}>
+          <Portal>
+            <under />
+            <panel>
+              <Show when={more}>
+                <Portal>
+                  <inner><Portal><innermost /></Portal></inner>
+                </Portal>
+              </Show>
+            </panel>
+          </Portal>
+        </Show>
+        <Portal><next /></Portal>
+      </outer>
+    ), box, { root: R });
+    assert.equal(order(), 'under panel inner innermost next', 'all open from the start');
+    $write(more, false);
+    assert.equal(order(), 'under panel next');
+    $write(more, true);
+    assert.equal(order(), 'under panel next inner innermost', 'the inner ones opened later: over all there is');
+    $write(open, false);
+    assert.equal(order(), 'next');
+    $write(open, true);
+    assert.equal(order(), 'next under panel inner innermost', 'opened again together');
+    dispose();
+    assert.equal(layer.children.length, 0, 'nothing is left there, no place either');
+  });
+
   it('keeps what a list in a row shows later inside that row: moved and removed with it', () => {
     const H = Tree();
     const R = Root('main');
@@ -2345,6 +2383,7 @@ describe('a view that throws while it builds', () => {
     const dispose = mount(H, () => <View><Recover fallback="failed"><Portal into={target}><Boom /></Portal></Recover></View>, box, { root: R });
     assert.equal(text(box), 'failed');
     assert.equal(attached.has(target), false, 'the portal target is not left attached');
+    assert.equal(target.children.length, 0, 'its place is not left there');
     dispose();
     assert.equal(attached.size, 0);
     $dispose(R);
@@ -2358,7 +2397,7 @@ describe('a view that throws while it builds', () => {
     const insert = H.insert;
     let inserts = 0;
     H.insert = (parent, child, before) => {
-      if (parent === target && ++inserts === 2) throw new Error('refused');
+      if (parent === target && !child.tag.startsWith('#') && ++inserts === 2) throw new Error('refused');
       insert(parent, child, before);
     };
     let stopped = 0;
