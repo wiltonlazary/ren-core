@@ -216,9 +216,10 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   diffing; a row is built as a `For` row is, so it may write state too), `Render` (what `of` names, chosen at run time: a tag name, or an
   accessor or node of a component or a tag name; a function is always the
   accessor, so a component goes in one, `of={() => Component}`),
-  `Portal` (into `into` or the host's portal layer; it closes with its
-  owner, taking every node it holds, what its regions showed after it
-  opened too), `Pending` (shows its
+  `Portal` (into `into` or the host's portal layer, in the order portals
+  open, one inside another after it; it closes with its owner, taking
+  every node it holds, what its regions showed after it opened too),
+  `Pending` (shows its
   fallback until every pending read below it has a first value; later
   reruns keep the content; with `again`, a change of that key shows the
   fallback again), `Sequence` (the order in which the Pendings below it show
@@ -929,17 +930,20 @@ on rrx-core's own scheduling:
   canvas item have one in direct mode). `Portal` without
   `into` renders into the host's layer as in direct mode.
 - Handlers receive an `Input`: `type`, `value`, `key`, `x`, `y`, `deltaX`,
-  `deltaY`, `deltaMode` (a wheel's unit, as the DOM's: 0 pixels, 1 lines,
-  2 pages), `button`, the modifier keys, `checked`, `editable`,
-  `focusVisible` (a focus or focusin's), and `target` (itself, so
-  `event.target.value` reads the same). `stopPropagation()` works as in direct
-  mode: the handlers that heard the same main-thread dispatch after this one
-  (its ancestors', a root's `$keys`) do not run. A default action cannot be cancelled
-  from the worker, because the decision is due before the event leaves the
-  main thread; `preventDefault()` does nothing. Use the `prevent` property
-  instead (DOM renderer, both modes): event names (`prevent="submit"`), a list,
-  or true for press and submit. It cancels on the main thread, synchronously.
-  The Skia `attach` already cancels what the renderer handles.
+  `deltaY`, `deltaMode` (a wheel's unit, as the DOM's: 0 pixels, 1 lines, 2
+  pages), `button`, the modifier keys, `checked`, `editable`, `focusVisible`
+  (a focus or focusin's), and `target` (itself, so `event.target.value` reads
+  the same). Every handler that heard the same main-thread dispatch (an
+  item's, its ancestors', a root's `$keys`) receives the same `Input`, as in
+  direct mode the same event: one that an inner handler kept, an outer one
+  knows again. `stopPropagation()` works as in direct mode: the handlers that
+  heard the dispatch after this one do not run. A default action cannot be
+  cancelled from the worker, because the decision is due before the event
+  leaves the main thread; `preventDefault()` does nothing. Use the `prevent`
+  property instead (DOM renderer, both modes): event names
+  (`prevent="submit"`), a list, or true for press and submit. It cancels on
+  the main thread, synchronously. The Skia `attach` already cancels what the
+  renderer handles.
 - With coalescing (on by default), a burst's superseded dispatches are not
   delivered: the worker hears the burst's dispatches as direct mode would,
   with each run of same-path dispatches of pointer motion, scroll, resize or

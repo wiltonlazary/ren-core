@@ -90,6 +90,69 @@ describe('ren-core $keys', () => {
     assert.equal(text(box), 'field:a', 'whether the target is a text field crosses');
   });
 
+  it("gives every handler a dispatch reaches one event in worker mode, the root's too: what one inside marks, the others know", { timeout: 30000 }, async t => {
+    const H = Tree();
+    const box = H.element('box', null);
+    const W = Root('app');
+    /** @type {string[]} */
+    const heard = [];
+    const { port1, port2 } = new MessageChannel();
+    const connection = connect(port2, H, box, { schedule: 'now' });
+    /** Given the next event the trigger hears. @type {((e: any) => void) | null} */
+    let sent = null;
+    /** The event the panel saw last. @type {any} */
+    let inside = null;
+    const mark = (/** @type {any} */ e) => void (inside = e);
+    const on = (/** @type {string} */ who) => (/** @type {any} */ e) => void heard.push(`${who} ${e.type} ${e.x}${e.key ?? ''}${e.editable ? ' typed' : ''}${e === inside ? ' inside' : ''}`);
+    const session = serve(() => {
+      $presses(on('root'));
+      $keys(on('root'));
+      return (
+        <trigger onPointerDown={on('trigger')} onKey={(/** @type {any} */ e) => (sent?.(e), on('trigger')(e))}>
+          <panel onPointerDown={mark} onKey={mark} />
+        </trigger>
+      );
+    }, { port: port1, root: W });
+    closeAfter(t, () => {
+      connection.close();
+      session.close();
+      port1.close();
+      port2.close();
+      $dispose(W);
+    });
+    await connection.idle();
+    const [trigger] = find(box, 'trigger');
+    const [panel] = find(box, 'panel');
+    /** One dispatch: an event object heard in turn by each node's listener of a name, with what it says there. @param {[any, string, any?][]} path @param {any} init @param {boolean} [split] what follows the first in a message of its own */
+    const fire = async (path, init, split = false) => {
+      const event = { ...init };
+      path.forEach(([node, name, more], i) => {
+        if (split && i === 1) connection.flushEvents();
+        node.on[name](Object.assign(event, more));
+      });
+      await connection.idle();
+      return heard.splice(0);
+    };
+    /** @type {[any, string, any?][]} */
+    const press = [[panel, 'pointerdown'], [trigger, 'pointerdown'], [box, 'presses']];
+    /** @type {[any, string, any?][]} */
+    const key = [[panel, 'key'], [trigger, 'key'], [box, 'keys', { editable: true }]];
+    assert.deepEqual(await fire(press, { x: 1 }), ['trigger pointerdown 1 inside', 'root presses 1 inside']);
+    assert.deepEqual(await fire(press.slice(1), { x: 1 }), ['trigger pointerdown 1', 'root presses 1'], 'another alike is another event');
+    assert.deepEqual(await fire(press, { x: 2 }, true), ['trigger pointerdown 2 inside', 'root presses 2 inside'], 'over two messages');
+    assert.deepEqual(await fire(key, { key: 'a' }), ['trigger key 0a inside', 'root keys 0a typed inside'], 'with what each hears of it');
+    assert.deepEqual(await fire(key.slice(1), { key: 'b' }), ['trigger key 0b', 'root keys 0b typed']);
+    assert.deepEqual(await fire([[panel, 'pointerdown']], { x: 3 }), []);
+    assert.deepEqual(await fire([[box, 'presses']], { x: 3 }), ['root presses 3'], 'one that hears it last alone');
+    // A field in a shadow root: its submit wraps the key's event, whose target the document sees as the host, without a value.
+    const down = { key: 'Enter' };
+    trigger.on.key({ value: 'hello', event: down });
+    const kept = await new Promise(done => (sent = done));
+    box.on.keys(down);
+    await connection.idle();
+    assert.equal(kept.value, 'hello', 'one kept from an inner handler keeps its value');
+  });
+
   it("keeps a stopped event from the rest of its dispatch in worker mode: ancestors and the root's keys", { timeout: 30000 }, async t => {
     const H = Tree();
     const box = H.element('box', null);

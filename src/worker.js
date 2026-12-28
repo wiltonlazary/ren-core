@@ -82,8 +82,8 @@
 // Messages main → worker: [EVENT, count, ...records of RECORD scalars]
 // (a record's flags word carries six flag bits, then a wheel's deltaMode in
 // two bits, a focus's focusVisible in one, and above them the number of the
-// main-thread dispatch it came from, 0 for none: a stopPropagation skips the
-// later records of its dispatch),
+// main-thread dispatch it came from, 0 for none: its records are one event
+// here, and a stopPropagation skips the later ones),
 // [RETURN, ops, nums | null, apply ms, present ms, records, number, late],
 // [SYNC, token], [POST, seq, lane, data]; [ROOT, id, entries, props, view,
 // protocol, regional] first, on which the view builds (an application root's id, which
@@ -285,7 +285,7 @@ class Stream {
 /** Inputs whose handler stopped their propagation. @type {WeakSet<Input>} */
 const stopped = new WeakSet();
 
-/** A user event forwarded from the main thread. */
+/** A user event forwarded from the main thread: one for all the handlers a dispatch reaches there, with what each hears as it runs. */
 export class Input {
   /**
    * @param {string} type @param {number} flags @param {number} button @param {number} x @param {number} y
@@ -517,8 +517,10 @@ export class Remote {
     this.saving = [];
     /** STORE messages applied: a SAVED tells the main thread which of its writes it crossed. */
     this.seen = 0;
-    /** The main-thread dispatch whose propagation a handler stopped, 0 for none. */
-    this.halted = 0;
+    /** The last main-thread dispatch heard, and its event: every handler it reaches gets this one, as in direct mode. */
+    this.dispatch = 0;
+    /** @type {Input | null} */
+    this.event = null;
     this.shelf.sink = (key, value) => {
       this.saving.push(key, value);
       if (this.saving.length === 2) queueMicrotask(() => this.save());
@@ -1407,21 +1409,32 @@ export class Remote {
       for (let r = 0, i = 2; r < count; r++, i += RECORD) {
         this.acked = data[i];
         const flags = data[i + 3];
-        // A dispatch's records come in a row: another dispatch's record ends a stop, so a number the counter gives again (it wraps) is heard.
+        // A dispatch's records come in a row, in this burst or over several: another's record ends it, so a number the counter gives again (it wraps) is a new one.
         const dispatch = flags >>> 9;
-        if (dispatch !== 0 && dispatch !== this.halted) this.halted = 0;
+        if (dispatch !== 0 && dispatch !== this.dispatch) {
+          this.dispatch = dispatch;
+          this.event = null;
+        }
         const id = data[i + 1];
         const handler = this.handlers[id];
         if (handler == null || this.gens[id] !== data[i + 2]) continue;
-        // A record of a dispatch whose propagation a handler stopped (in this burst or an earlier one).
-        if (dispatch !== 0 && dispatch === this.halted) continue;
+        let event = dispatch === 0 ? null : this.event;
+        // A handler stopped its propagation.
+        if (event !== null && stopped.has(event)) continue;
         const input = new Input(this.types[id], flags, data[i + 4], data[i + 5], data[i + 6], data[i + 7], data[i + 8], data[i + 9], data[i + 10]);
+        if (event !== null) {
+          // The value stays with one that hears nothing of it (a closed shadow root's field, from the document).
+          if (input.value === null) input.value = event.value;
+          Object.assign(event, input);
+        } else {
+          event = input;
+          if (dispatch !== 0) this.event = input;
+        }
         try {
-          handler(input);
+          handler(event);
         } catch (error) {
           if (failure === null) failure = { error };
         }
-        if (dispatch !== 0 && stopped.has(input)) this.halted = dispatch;
       }
     });
     this.flush();

@@ -2,6 +2,7 @@
 // dispatches (each reaches its listeners in order with one event object, as a
 // renderer's bubbling does, until a handler stops it) runs on the in-memory
 // Tree host in direct mode and in worker mode, and the handler logs must match:
+// which handlers of a dispatch share one event object too,
 // exactly without coalescing; with it, exactly the direct log of the burst
 // with the superseded dispatches left out (test/fixtures/coalesce.js models
 // which), and a burst of moves queues one dispatch however long it is.
@@ -15,15 +16,17 @@ import { connect } from 'ren-core/remote';
 import { Tree, find } from './fixtures/tree.js';
 import { closeAfter } from './fixtures/after.js';
 import { coalesced } from './fixtures/coalesce.js';
+import { shared } from './fixtures/shared.js';
 
 /**
- * One entry of a handler log: who heard what. A handler stops the dispatch
- * when the event's key names it (`stop:<tag>`).
+ * One entry of a handler log: who heard what, and '=' for the event object
+ * the handler before it got. A handler stops the dispatch when the event's
+ * key names it (`stop:<tag>`).
  * @param {any[]} log @param {string} tag @param {string} name
  */
 const handler = (log, tag, name) => (/** @type {any} */ e) => {
   const mods = `${e.shiftKey ? 'S' : ''}${e.ctrlKey ? 'C' : ''}${e.altKey ? 'A' : ''}${e.metaKey ? 'M' : ''}${e.focusVisible ? 'V' : ''}`;
-  log.push(`${tag} ${name} x=${e.x ?? 0} y=${e.y ?? 0} dy=${e.deltaY ?? 0} b=${e.button ?? -1} ${mods} ${e.key ?? ''}`);
+  log.push(`${tag} ${name} x=${e.x ?? 0} y=${e.y ?? 0} dy=${e.deltaY ?? 0} b=${e.button ?? -1} ${mods} ${e.key ?? ''}${shared(log, e)}`);
   if (e.key === `stop:${tag}`) e.stopPropagation();
 };
 
@@ -111,8 +114,9 @@ function fire(box, path, init) {
 const stepsOf = burst => burst.map(step => (Array.isArray(step) ? { path: step[0], init: step[1], frozen: Object.isFrozen(step[1]), split: -1 } : { flush: true }));
 
 /**
- * Direct mode's log, by burst, of dispatches given record by record (each
- * record with its own event values; a stop skips the dispatch's later ones).
+ * Direct mode's log, by burst, of dispatches given record by record (one
+ * event object, with each record's values; a stop skips the dispatch's later
+ * ones).
  * @param {{ records: { at: string[], init: any }[], frozen: boolean }[][]} bursts
  */
 function replay(bursts) {
@@ -126,9 +130,10 @@ function replay(bursts) {
   for (const burst of bursts) {
     for (const dispatch of burst) {
       let stopped = false;
+      const own = { stopPropagation: () => void (stopped = true) };
       for (const { at, init } of dispatch.records) {
         if (stopped) break;
-        const event = dispatch.frozen ? Object.freeze({ ...init, stopPropagation() {} }) : { ...init, stopPropagation: () => void (stopped = true) };
+        const event = dispatch.frozen ? Object.freeze({ ...init, stopPropagation() {} }) : Object.assign(own, init);
         const node = at[0] === 'root' ? box : find(box, at[0])[0];
         node.on[at[1]]?.(event);
       }

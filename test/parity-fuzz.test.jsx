@@ -4,7 +4,7 @@
 // targets, modifiers, buttons and stops, some split across messages by a
 // flush, a few sharing one frozen object) and runs them on the in-memory Tree
 // host in direct mode and in worker mode. Without coalescing the logs match
-// exactly; with it, each burst's log is exactly the direct log of the burst
+// exactly, which handlers of a dispatch share one event object too; with it, each burst's log is exactly the direct log of the burst
 // with its superseded dispatches left out (test/fixtures/coalesce.js models
 // which, and a merged wheel's added-up deltas), and the coalesced records of
 // a burst are never more than the model's.
@@ -18,6 +18,7 @@ import { connect } from 'ren-core/remote';
 import { Tree, find } from './fixtures/tree.js';
 import { closeAfter } from './fixtures/after.js';
 import { coalesced } from './fixtures/coalesce.js';
+import { shared } from './fixtures/shared.js';
 
 const SEEDS = 300;
 const NAMES = ['click', 'pointermove', 'wheel', 'key', 'scroll', 'focus'];
@@ -30,13 +31,14 @@ const PATHS = { c: ['c', 'b', 'a'], b: ['b', 'a'], a: ['a'], d: ['d', 'a'] };
 const modsOf = e => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
 
 /**
- * A handler that logs who heard what; it stops the dispatch when the event's
- * key lists its tag. A wheel logs its deltas, so a merge shows.
+ * A handler that logs who heard what, and '=' for the event object the
+ * handler before it got; it stops the dispatch when the event's key lists its
+ * tag. A wheel logs its deltas, so a merge shows.
  * @param {string[]} log @param {string} tag @param {string} name
  */
 const handler = (log, tag, name) => (/** @type {any} */ e) => {
   const wheel = name === 'wheel' ? ` dx=${e.deltaX} dy=${e.deltaY}` : '';
-  log.push(`${tag} ${name} x=${e.x ?? 0} m=${modsOf(e)} b=${e.button ?? -1} ${e.key ?? ''}${wheel}`);
+  log.push(`${tag} ${name} x=${e.x ?? 0} m=${modsOf(e)} b=${e.button ?? -1} ${e.key ?? ''}${wheel}${shared(log, e)}`);
   if (typeof e.key === 'string' && e.key.split(',').includes(tag)) e.stopPropagation();
 };
 
@@ -130,8 +132,9 @@ function fire(box, step, connection) {
 }
 
 /**
- * Direct mode's log, by burst, of dispatches given record by record (each
- * record with its own event values; a stop skips the dispatch's later ones).
+ * Direct mode's log, by burst, of dispatches given record by record (one
+ * event object, with each record's values; a stop skips the dispatch's later
+ * ones).
  * Without coalescing, each step is one dispatch of its whole path.
  * @param {{ records: { at: string[], init: any }[], frozen: boolean }[][]} bursts
  */
@@ -146,9 +149,10 @@ function replay(bursts) {
   for (const burst of bursts) {
     for (const dispatch of burst) {
       let stopped = false;
+      const own = { stopPropagation: () => void (stopped = true) };
       for (const { at, init } of dispatch.records) {
         if (stopped) break;
-        const event = dispatch.frozen ? Object.freeze({ ...init, stopPropagation() {} }) : { ...init, stopPropagation: () => void (stopped = true) };
+        const event = dispatch.frozen ? Object.freeze({ ...init, stopPropagation() {} }) : Object.assign(own, init);
         const node = at[0] === 'root' ? box : find(box, at[0])[0];
         node.on[at[1]]?.(event);
       }
