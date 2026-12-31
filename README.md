@@ -412,7 +412,7 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   keeps the key from the root's handlers), then the root's handlers, in the
   order they were added; with nothing focused in the root, the root's
   handlers alone. `preventDefault` in one keeps the key's own action (a
-  field's typing; not from a worker). ren-dom listens on the document and
+  field's typing; from a worker, `prevent` does). ren-dom listens on the document and
   takes the keys whose target is inside the root's host element (its
   portals by default) or the document's body (nothing focused); a canvas
   routes its Document's keys; in worker mode they cross as events. It
@@ -542,9 +542,8 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   background in CSS). `onPress` hears a press on the run, before
   the Label's own, and runs as the view's handlers do (a `$batch` in the
   context it was bound in, failures to the boundary around the Label):
-  ren-core hands the host each run with its `onPress` already wrapped
-  (direct mode only: a function does not cross to a worker; `runs` cross
-  as structured-clone data). ren-dom writes a span per
+  ren-core hands the host each run with its `onPress` already wrapped,
+  heard from a worker too. ren-dom writes a span per
   run (the Label's `white-space` and wrapping stay its own); ren-canv
   measures, wraps and paints each piece in its run's face, size and color.
 - **Runs over an Edit.** An Edit's `runs` (`{ text, style }`, no
@@ -966,7 +965,9 @@ on rrx-core's own scheduling:
 - `focus({ preventScroll })`, `blur()` and `$focus` move the focus on the
   main thread. `getRootNode().activeElement` says so at once for a node of
   a kind that takes the focus, and what has it once the main thread
-  answers. A browser that opens its on-screen keyboard only within the
+  answers. What a press or a Tab moves the focus to by itself comes after
+  what its handlers ask for, as in direct mode, and after what was asked
+  for before the worker heard of it. A browser that opens its on-screen keyboard only within the
   user's own gesture does not for a focus asked from a worker.
 - `setPointerCapture(event.pointerId)` keeps the pointer on a node once the
   ask reaches the main thread; a press that ended before it did, its

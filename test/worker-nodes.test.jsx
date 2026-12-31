@@ -243,10 +243,11 @@ describe('a worker\'s nodes', () => {
     /** @type {any} */
     let field = null;
     const ask = () => field.focus();
+    let asks = true;
     const s = await served(t, () => (
       <View>
         <Edit ref={(/** @type {any} */ n) => (field = n)} />
-        <Action onPointerDown={ask} onKey={ask} onPress={ask} />
+        <Action onPointerDown={() => asks && ask()} onKey={() => asks && ask()} onPress={() => asks && ask()} />
       </View>
     ));
     /** @type {any[]} */
@@ -269,6 +270,21 @@ describe('a worker\'s nodes', () => {
     assert.deepEqual(await focused('key', { key: 'Tab' }), ['asked', true, false]);
     assert.deepEqual(await focused('key', { key: 'Tab', defaultPrevented: true }), ['asked']);
     assert.deepEqual(await focused('key', { key: 'Enter' }), ['asked']);
+    // Asked for before the worker heard of a press or a Tab: before its own move too.
+    const crossed = async (/** @type {string} */ type, /** @type {any} */ event) => {
+      action.focus();
+      on.length = 0;
+      ask();
+      s.send(action, type, event);
+      await s.idle();
+      await s.idle();
+      return [s.surface.activeElement === action ? 'pressed' : 'asked', ...on.flat()];
+    };
+    asks = false;
+    assert.deepEqual(await crossed('pointerdown', { pointerType: 'mouse' }), ['pressed']);
+    assert.deepEqual(await crossed('pointerdown', { pointerType: 'mouse', defaultPrevented: true }), ['asked']);
+    assert.deepEqual(await crossed('key', { key: 'Tab' }), ['asked', true, false]);
+    assert.deepEqual(await crossed('press', {}), ['asked']);
   });
 
   it('hear a drag with what it carries, and the files of the drop', async t => {

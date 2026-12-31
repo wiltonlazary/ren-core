@@ -311,6 +311,9 @@ export class Connection {
     this.told = false;
     /** @type {any} */
     this.tab = null;
+    /** The later of the two and its number. @type {any} */
+    this.mover = null;
+    this.movedAt = 0;
     this.active = -1;
     /** Real nodes' ids, found as they are asked for; the nearest held around one that is not. @type {WeakMap<any, number>} */
     this.ids = new WeakMap();
@@ -915,7 +918,7 @@ export class Connection {
       if (!applied || node == null) continue;
       try {
         if (op === REVEAL_NODE) reveal(node, asks[i + 2]);
-        else if (op === FOCUS_NODE) this.focus(node, asks[i + 2]);
+        else if (op === FOCUS_NODE) this.focus(node, asks[i + 2], acked);
         else if (op === CAPTURE_NODE) this.capture(node, asks[i + 2], asks[i + 3] === 1);
         else if (op === SCROLL_NODE) node[asks[i + 2] === 1 ? 'scrollTop' : 'scrollLeft'] = asks[i + 3];
         else if (op === WATCH_NODE && asks[i + 4] === TOLD) read = waiting.push(asks[i + 3]) > 0;
@@ -931,7 +934,6 @@ export class Connection {
       this.asked += focused;
       this.look(true);
     }
-    void acked;
     if (failure !== null) throw failure.error;
   }
 
@@ -982,17 +984,22 @@ export class Connection {
    * Moves the focus as the view asked. One asked for while a press or a Tab
    * was handled comes before their own move of it, as a handler here asks:
    * what was pressed keeps it (a finger's press moves it as it lifts), and
-   * Tab goes on from what was asked.
-   * @param {any} node @param {number} mode
+   * Tab goes on from what was asked. One asked for before the worker heard
+   * of a later press or Tab (`acked`: the last event it answered) came
+   * before it too.
+   * @param {any} node @param {number} mode @param {number} acked
    */
-  focus(node, mode) {
+  focus(node, mode, acked) {
     const what = mode & 3;
-    if ((mode & PRESSED) !== 0 && this.press !== null && this.press.defaultPrevented !== true && this.press.pointerType !== 'touch') return;
+    const late = this.movedAt > acked ? this.mover : null;
+    const press = late === null ? ((mode & PRESSED) !== 0 ? this.press : null) : late.type === 'pointerdown' ? late : null;
+    const tab = late === null ? ((mode & TABBING) !== 0 ? this.tab : null) : press === null ? late : null;
+    if (press !== null && press.defaultPrevented !== true && press.pointerType !== 'touch') return;
     const options = (mode & STILL) !== 0 ? { preventScroll: true } : undefined;
     if (what === BLUR) node.blur?.();
     else if (what === 0) node.focus?.(options);
     else $focus(node, what === LAST, options);
-    if ((mode & TABBING) !== 0 && this.tab !== null && this.tab.defaultPrevented !== true) this.host.onward?.(node, this.tab.shiftKey === true);
+    if (tab !== null && what !== BLUR && tab.defaultPrevented !== true) this.host.onward?.(node, tab.shiftKey === true);
   }
 
   /**
@@ -1146,6 +1153,10 @@ export class Connection {
     this.track(id, source);
     if (source?.type === 'pointerdown') this.press = source;
     else if (source?.key === 'Tab' && source.type !== 'keyup') this.tab = source;
+    if (source != null && (source === this.press || source === this.tab)) {
+      this.mover = source;
+      this.movedAt = seq;
+    }
     const flags = flagsOf(source) | (dispatch << 9);
     const button = source != null && typeof source.button === 'number' ? source.button : -1;
     if (this.group < 0 || dispatch === 0 || dispatch !== this.groupDispatch) {
