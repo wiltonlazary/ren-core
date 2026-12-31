@@ -137,6 +137,8 @@ const SUPERSEDED = /** @type {Record<string, number>} */ ({
 const PLACED = new Set(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerenter', 'pointerleave', 'pointerover', 'pointerout', 'mousedown', 'mousemove', 'mouseup', 'mouseenter', 'mouseleave', 'mouseover', 'mouseout', 'press', 'click', 'dblclick', 'contextmenu', 'wheel', 'scroll', 'resize', 'move', 'dragstart', 'drag', 'dragenter', 'dragover', 'dragleave', 'dragend', 'drop', 'touchstart', 'touchmove', 'touchend', 'touchcancel']);
 /** Events an Edit's selection may be read in. */
 const EDITED = new Set(['change', 'input', 'key', 'keydown', 'keyup', 'pointerup', 'press', 'focus', 'focusin', 'select']);
+/** Events that tell the way their node reads, with the arrow keys along a row. */
+const WAYS = new Set(['pointerdown', 'resize', 'move']);
 /** What pointed, by its number on the wire. */
 const POINTERS = /** @type {Record<string, number>} */ ({ mouse: 1, pen: 2, touch: 3 });
 
@@ -1156,8 +1158,8 @@ export class Connection {
     if (source.isComposing === true || source.keyCode === 229) more |= 8;
     if (source.repeat === true) more |= 16;
     if (source.defaultPrevented === true) more |= 32;
-    // The way a row runs matters to the arrows along it.
-    if ((source.key === 'ArrowLeft' || source.key === 'ArrowRight') && this.host.rtl !== undefined && this.nodes[id] != null) more |= this.host.rtl(this.nodes[id]) ? 192 : 64;
+    // The way a row runs matters to the arrows along it, to a drag and to what is laid out by it.
+    if ((source.key === 'ArrowLeft' || source.key === 'ArrowRight' || WAYS.has(source.type)) && this.host.rtl !== undefined && this.nodes[id] != null) more |= this.host.rtl(this.nodes[id]) ? 192 : 64;
     if (typeof source.buttons === 'number') more |= source.buttons << 8;
     return more;
   }

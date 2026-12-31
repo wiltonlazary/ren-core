@@ -140,6 +140,29 @@ describe('a worker\'s nodes', () => {
     ]);
   });
 
+  it('read the way the main thread tells: with a press, a size, a move and an arrow, for what is around too', async t => {
+    /** @type {any} */
+    let row = null;
+    /** @type {any} */
+    let item = null;
+    /** @type {any[]} */
+    const seen = [];
+    const s = await served(t, () => (
+      <page><row ref={(/** @type {any} */ n) => (row = n)}><item ref={(/** @type {any} */ n) => (item = n)} onPointerDown={() => seen.push(row.rtl)} onKey={() => seen.push(row.rtl)} onPress={() => seen.push(item.rtl)} /></row><other onResize={() => seen.push('other', item.rtl)} /></page>
+    ));
+    assert.equal(row.rtl, undefined);
+    let rtl = true;
+    s.H.rtl = () => rtl;
+    s.send(s.real('other'), 'resize', { width: 1, height: 1 });
+    s.send(s.real('item'), 'pointerdown', {});
+    await s.idle();
+    rtl = false;
+    s.send(s.real('item'), 'press', {});
+    s.send(s.real('item'), 'key', { key: 'ArrowRight' });
+    await s.idle();
+    assert.deepEqual(seen, ['other', true, true, true, false]);
+  });
+
   it('take the focus and give it, known at once and as the main thread answers', async t => {
     /** @type {Record<string, any>} */
     const refs = {};

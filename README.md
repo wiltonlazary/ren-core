@@ -974,9 +974,10 @@ on rrx-core's own scheduling:
   `deltaY`, `deltaMode` (a wheel's unit, as the DOM's: 0 pixels, 1 lines, 2
   pages), `button`, `buttons`, `pointerId`, `pointerType`, `isPrimary`, the
   modifier keys, `checked`, `editable`, `focusVisible`
-  (a focus or focusin's), `defaultPrevented` (by `prevent`), `rtl` (with
-  ArrowLeft and ArrowRight: whether the node it is heard on reads right to
-  left), `currentTarget`, `relatedTarget` and `target`: the `Handle` of
+  (a focus or focusin's), `defaultPrevented` (by `prevent`), `rtl` (with a
+  pointerdown, a resize, a move and ArrowLeft and ArrowRight: whether the
+  node it is heard on reads right to left, as its `Handle`'s `rtl` then
+  tells), `currentTarget`, `relatedTarget` and `target`: the `Handle` of
   the node it is on, or the nearest one the view holds, with the event's
   `value` and `checked`, so `event.target.value` reads the same (the event
   itself where the view holds none). Every handler that heard the same main-thread dispatch (an

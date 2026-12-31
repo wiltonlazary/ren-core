@@ -366,6 +366,24 @@ export class Handle {
     (this.told ??= new Told()).checked = checked;
   }
 
+  /**
+   * Whether it reads right to left: told with a press, a resize or a move
+   * heard on it and with ArrowLeft and ArrowRight, for the node that hears
+   * it and the one around; else as the nearest around it, or as the last
+   * told in the view. Undefined before any was told.
+   * @returns {boolean | undefined}
+   */
+  get rtl() {
+    /** @type {Handle} */
+    let top = this;
+    for (;;) {
+      const told = top.told?.rtl;
+      if (told !== undefined) return told;
+      if (top.parent === null) return hosts.get(top)?.way;
+      top = top.parent;
+    }
+  }
+
   /** An Edit's caret row and rows, as the last arrow heard in it told them (`caretRow()` of the renderers); one row before. @returns {{ row: number, rows: number }} */
   caretRow() {
     const c = this.told?.caret;
@@ -484,6 +502,8 @@ class Told {
     this.value = undefined;
     /** @type {boolean | undefined} */
     this.checked = undefined;
+    /** Whether it reads right to left. @type {boolean | undefined} */
+    this.rtl = undefined;
     /** Its caret's row and its rows. @type {number[] | null} */
     this.caret = null;
     /** Its selection: start, end, 1 when the caret is at the start. @type {number[] | null} */
@@ -854,6 +874,8 @@ export class Remote {
     this.surface = new Surface(this);
     /** The focused node: told by the main thread as an id until it is asked for (a number), or as the view just asked. @type {Handle | number | null} */
     this.active = null;
+    /** Whether the last node told of its way reads right to left. @type {boolean | undefined} */
+    this.way = undefined;
     /** The focus asks sent: what the main thread tells before it answered them is late. */
     this.asked = 0;
     /** The nodes the view keeps a pointer on, by its id. @type {Map<number, Handle>} */
@@ -1960,6 +1982,10 @@ export class Remote {
         } else {
           event = input;
           if (dispatch !== 0) this.event = input;
+        }
+        if (input.rtl !== undefined && node !== null) {
+          this.way = input.rtl;
+          for (const n of [node, node.parent]) if (n !== null) (n.told ??= new Told()).rtl = input.rtl;
         }
         // What the node it is on holds, for a handler that reads it there.
         if (input.value !== null || input.checked) {
