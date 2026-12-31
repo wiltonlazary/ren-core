@@ -72,7 +72,7 @@ function remote(seed) {
       a[1] = 1 | (pick(2) ? 4 : 0);
       a[2] = pick(3) ? words : pick(words + 4) - 2;
       a[3] = seed;
-      for (let i = 4; i < words; i++) a[i] = pick(4) ? pick(24) : pick(4) - 2;
+      for (let i = 4; i < words; i++) a[i] = pick(4) ? pick(26) : pick(4) - 2;
       const counts = [words, words, words + pick(5) - 2, -1, Infinity, NaN, 'x', 2 ** 31];
       const n = counts[pick(counts.length)];
       const nums = pick(3) === 0 ? null : new Float64Array(pick(3)).buffer;
@@ -120,7 +120,7 @@ function mailbox(seed) {
       if (words > 1) ops[1] = 1 | (pick(2) ? 4 : 0);
       if (words > 2) ops[2] = pick(3) ? words : pick(words + 4) - 2;
       if (words > 3) ops[3] = number;
-      for (let i = 4; i < words; i++) ops[i] = pick(4) ? pick(24) : pick(4) - 2;
+      for (let i = 4; i < words; i++) ops[i] = pick(4) ? pick(26) : pick(4) - 2;
       const m = pick(3);
       if (!box.write(number, ops, words, new Float64Array(m), m, pick(2) ? ['a'] : [], pick(2) ? ['value'] : [])) {
         broken.push(`seed ${seed} mailbox: the slot is not free for message ${number}`);

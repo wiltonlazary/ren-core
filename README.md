@@ -390,6 +390,16 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   `ren-core/host`, which ren-dom's trap cycles among); a worker's `Handle` has none (false). `ref.getRootNode().activeElement`
   is the focused element on every renderer (the DOM's document or shadow
   root; a canvas item's Document), for giving the focus back.
+- **In sight.** `reveal(scroller, node)` scrolls a Scroll (its ref) down or
+  up as little as brings a node inside it (a ref) into sight, at once: the
+  option a list's keyboard is on, a row just added. Nothing when the whole
+  node is in sight already, its top edge when it is taller than the box. Only
+  that Scroll moves, not the boxes around it nor the page (the DOM's
+  `scrollIntoView` moves them all). Nothing before the two are laid out: a
+  canvas lays out what a change shows by its next frame, so a list that just
+  opened asks again then. In worker mode, where a `Handle` has no box, the
+  ask crosses after the changes made before it, and the main thread answers
+  it once they are applied and presented.
 - **Root-wide keys.** `$keys(handler)`, called in a component (or a
   handler), hears every key pressed anywhere in its application root, not
   only in focused descendants: a launcher's Ctrl+K while nothing inside it

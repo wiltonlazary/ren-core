@@ -60,6 +60,8 @@
 //     VIEW node follower (follow the viewport of the region node is in, as
 //       the host's `viewportOf` gives it; reports come back as REGION)
 //     UNVIEW follower
+//     REVEAL scroller node (scroll node into sight in scroller, as reveal.js
+//       does, once the message is applied and presented)
 //     PLAN plan side (a compiled template's tree, once per plan, urgent)
 //     CLONE plan first parent (an instance of a plan: ids first … first +
 //       refs - 1)
@@ -103,6 +105,7 @@ import { mount } from './core.js';
 import { subscribe, NOTHING, PROTOCOL, mismatch } from './port.js';
 import { Shelf, Memory, Locker, Storage, Locks, Runtime, Send, base } from './context.js';
 import { Mailbox } from './mailbox.js';
+import { REVEAL } from './reveal.js';
 
 /** @typedef {import('./port.js').Port} Port */
 /** @typedef {import('rrx-core/core').Graph} Graph */
@@ -133,8 +136,9 @@ const BUILD = 21;
 const CLONE_WITH = 22;
 const VIEW = 23;
 const UNVIEW = 24;
+const REVEAL_NODE = 25;
 /** Words per record, by opcode. */
-const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2]);
+const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3]);
 
 // Messages.
 const BATCH = 1;
@@ -237,7 +241,18 @@ export class Handle {
     /** Further slots, as name, position, lane triples. @type {number[] | null} */
     this.more = null;
   }
+
+  /** `reveal(this, node)`: asks the main thread, which has the boxes. Nothing out of a worker's view. @param {any} node */
+  [REVEAL](node) {
+    /** @type {Handle} */
+    let top = this;
+    while (top.parent !== null) top = top.parent;
+    if (node instanceof Handle) hosts.get(top)?.reveal(this, node);
+  }
 }
+
+/** The Host of each container and portal layer: what a node's topmost ancestor belongs to while the node is in its view. @type {WeakMap<Handle, Remote>} */
+const hosts = new WeakMap();
 
 /** A stream of records and its tables. Positions are absolute: `base + index`. */
 class Stream {
@@ -462,6 +477,7 @@ export class Remote {
     });
     this.container = new Handle(0, 0);
     this.portal = new Handle(1, 0);
+    hosts.set(this.container, this).set(this.portal, this);
     // Listeners: handler, generation and name by listener id.
     /** @type {(((event: any) => void) | null)[]} */
     this.handlers = [];
@@ -1347,6 +1363,19 @@ export class Remote {
     const at = this.put2(s, UNVIEW, id);
     if (s === this.lo) node.low = at;
     else node.high = at;
+  }
+
+  /** Asks for a node in sight in its scroller, after what was recorded before it; posted by the next flush, or by the end of this task when none comes. @param {Handle} scroller @param {Handle} node */
+  reveal(scroller, node) {
+    const s = this.pick();
+    if (s === this.hi) {
+      this.touch(scroller);
+      this.touch(node);
+    }
+    const at = this.put3(s, REVEAL_NODE, scroller.id, node.id);
+    if (s === this.lo) scroller.low = node.low = at;
+    else scroller.high = node.high = at;
+    queueMicrotask(() => this.flush());
   }
 
   /** A region's viewport, as the main thread reports it. @param {any[]} data */

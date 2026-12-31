@@ -40,6 +40,7 @@
 import { subscribe, NOTHING, PROTOCOL, mismatch } from './port.js';
 import { plan, skeleton } from './core.js';
 import { Mailbox, SIZE as BOX } from './mailbox.js';
+import { reveal } from './reveal.js';
 
 /** @typedef {import('./port.js').Port} Port */
 /** @typedef {import('./core.js').Host} Host */
@@ -70,6 +71,7 @@ const BUILD = 21;
 const CLONE_WITH = 22;
 const VIEW = 23;
 const UNVIEW = 24;
+const REVEAL_NODE = 25;
 
 const BATCH = 1;
 const SYNCED = 2;
@@ -254,6 +256,8 @@ export class Connection {
     /** @type {ArrayBuffer[]} */
     this.transfer = [];
     this.hint = { lines: 0 };
+    /** The message's asks for a node in sight, in pairs: its scroller, the node (`reveal`), answered once it is presented. @type {any[]} */
+    this.reveals = [];
     this.info = new Applied();
     this.totals = new Totals();
     /** @type {Map<number, () => void>} */
@@ -532,6 +536,16 @@ export class Connection {
       }
       presented = now() - middle;
     }
+    const reveals = this.reveals;
+    if (reveals.length > 0) {
+      try {
+        if (failure === null) for (let i = 0; i < reveals.length; i += 2) reveal(reveals[i], reveals[i + 1]);
+      } catch (error) {
+        failure = { error };
+      }
+      reveals.length = 0;
+      presented = now() - middle;
+    }
     const applied = middle - start;
     // The buffers go back at once (or the slot is freed): this acknowledges the message.
     const ack = this.ack;
@@ -751,6 +765,10 @@ export class Connection {
           i += 2;
           break;
         }
+        case REVEAL_NODE:
+          this.reveals.push(nodes[ops[i + 1]], nodes[ops[i + 2]]);
+          i += 3;
+          break;
         default:
           throw new Error(`REN remote: unknown operation ${op} at word ${i}`);
       }
@@ -973,7 +991,7 @@ const EMPTY = new Float64Array(0);
 /** @type {readonly any[]} */
 const NONE = [];
 /** Words per record, by opcode (the table of worker.js). */
-const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2]);
+const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3]);
 
 /**
  * Whether a message's counts fit its buffers and its tables are tables, so

@@ -141,6 +141,7 @@
     "jsx": "function",
     "jsxs": "function",
     "read": "function",
+    "reveal": "function",
     "selectText": "function",
     "selectedText": "function",
     "textAt": "function"
