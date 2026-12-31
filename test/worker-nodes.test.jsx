@@ -464,6 +464,13 @@ describe('a worker\'s nodes', () => {
     await s.idle();
     assert.deepEqual(seen, [[5.5, 40], [700, 700, 100]]);
     assert.deepEqual([pane.clientHeight, pane.scrollHeight], [50, 90]);
+    /** What it reads back, set past its ends. */
+    const ends = () => [-30, 9999].flatMap(to => ((pane.scrollLeft = to), (pane.scrollTop = to), [pane.scrollLeft, pane.scrollTop]));
+    assert.deepEqual(ends(), [0, 0, 600, 40], 'within its ends, as an element');
+    s.H.rtl = () => true;
+    s.send(s.real('inside'), 'resize', { width: 700, height: 90 });
+    await s.idle();
+    assert.deepEqual(ends(), [-30, 0, 0, 40], 'right to left, below 0');
   });
 
   it('follow a node by its moves, with its box', async t => {

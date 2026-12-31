@@ -351,10 +351,12 @@ export class Handle {
     const host = Number.isFinite(offset) ? hostOf(this) : undefined;
     if (host === undefined) return;
     host.scroll(this, axis, offset);
-    // Read back as set until the main thread tells where it went.
+    // Read back as set, within the ends last told, until the main thread tells where it went.
     const told = (this.told ??= new Told());
-    told.scroll = told.scroll?.slice() ?? [0, 0, 0, 0, 0, 0];
-    told.scroll[axis] = offset;
+    const at = (told.scroll = told.scroll?.slice() ?? [0, 0, 0, 0, 0, 0]);
+    const far = Math.max(0, at[axis + 4] - at[axis + 2]);
+    const back = axis === 0 && this.rtl === true;
+    at[axis] = at[axis + 2] > 0 ? Math.max(back ? -far : 0, Math.min(back ? 0 : far, offset)) : offset;
   }
 
   /** The width inside its border and bar, as last told. */
