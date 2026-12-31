@@ -350,7 +350,7 @@ export type Primitive = Events & Meaning & {
   dir?: Reactive<'ltr' | 'rtl' | 'auto'>;
   layout?: Reactive<'row' | 'column'>;
   wrap?: Reactive<boolean>;
-  /** Default actions the DOM renderer cancels synchronously: ren-core event names, or true for press and submit. */
+  /** Default actions cancelled synchronously, from a worker too: ren-core event names, true for press and submit, or `key:<key>` for one key without Ctrl, Cmd or Alt (`key:ArrowDown`, `key:Space`). The canvases cancel `contextmenu` and the keys. */
   prevent?: Reactive<boolean | string | readonly string[]>;
 };
 
@@ -371,7 +371,7 @@ export type HTMLAttributes = {
   ref?: ((node: any) => void) | Readable<any>;
   class?: Reactive<string>;
   style?: Reactive<string | Record<string, unknown> | null>;
-  /** Default actions cancelled synchronously: event names, or true for press (click) and submit. */
+  /** Default actions cancelled synchronously: event names, true for press (click) and submit, or `key:<key>` for one key without Ctrl, Cmd or Alt. */
   prevent?: Reactive<boolean | string | readonly string[]>;
   [name: string]: unknown;
 };

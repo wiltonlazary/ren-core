@@ -950,10 +950,13 @@ on rrx-core's own scheduling:
   heard the dispatch after this one do not run. A default action cannot be
   cancelled from the worker, because the decision is due before the event
   leaves the main thread; `preventDefault()` does nothing. Use the `prevent`
-  property instead (DOM renderer, both modes): event names
-  (`prevent="submit"`), a list, or true for press and submit. It cancels on
-  the main thread, synchronously. The Skia `attach` already cancels what the
-  renderer handles.
+  property instead (both modes): event names
+  (`prevent="submit"`), a list, or true for press and submit; `key:<key>`
+  names one key without Ctrl, Cmd or Alt (`prevent="key:ArrowDown
+  key:Space"`), so a list walked by the arrows leaves the page where it is.
+  It cancels on the main thread, synchronously, on the node and what is in
+  it. On the canvases it takes the keys and `contextmenu`; the rest they
+  cancel where the renderer handles it.
 - With coalescing (on by default), a burst's superseded dispatches are not
   delivered: the worker hears the burst's dispatches as direct mode would,
   with each run of same-path dispatches of pointer motion, scroll, resize or
