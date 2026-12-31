@@ -993,7 +993,8 @@ on rrx-core's own scheduling:
   (`prevent="submit"`), a list, or true for press and submit; `key:<key>`
   names one key without Ctrl, Cmd or Alt (`prevent="key:ArrowDown
   key:Space"`), so a list walked by the arrows leaves the page where it is,
-  and `pointerdown` keeps the focus and the selection where they are.
+  and `pointerdown` keeps the focus and the selection where they are (what
+  takes the focus inside, an Edit or an Action, keeps its own press).
   It cancels on the main thread, synchronously, on the node and what is in
   it. On the canvases it takes the keys, `pointerdown` and `contextmenu`;
   the rest they cancel where the renderer handles it.
