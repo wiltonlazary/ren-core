@@ -65,6 +65,7 @@
 //     FOCUS node mode (focus the node, its first or last focusable, or take
 //       the focus from it)   CAPTURE node pointer on (keep a pointer on it,
 //       or let it go)   SCROLL node axis num   SELECT node start end back
+//       WATCH node number (tell its box from now on, by that number)
 //       (each done, in order with the REVEALs, once the message is applied
 //       and presented)
 //     PLAN plan side (a compiled template's tree, once per plan, urgent)
@@ -98,7 +99,9 @@
 // [BOXES, ...listener, id, what, values] right before the EVENT whose
 // handlers read them there: the box of the node a pointer event, a press, a
 // scroll, a resize or a move is heard on, a resize's scrolling node's too,
-// and an Edit's caret row and selection; [FOCUS, id, asks] when the focused
+// and an Edit's caret row and selection; with listener -1 and a WATCH's
+// number for the id, the box of a node the view reads, once asked for and
+// before any later EVENT when it is another; [FOCUS, id, asks] when the focused
 // node is another, or once FOCUS records were answered (asks: how many),
 // [RETURN, ops, nums | null, apply ms, present ms, records, number, late],
 // [SYNC, token], [POST, seq, lane, data]; [ROOT, id, entries, props, view,
@@ -155,8 +158,9 @@ const FOCUS_NODE = 26;
 const CAPTURE_NODE = 27;
 const SCROLL_NODE = 28;
 const SELECT_NODE = 29;
+const WATCH_NODE = 30;
 /** Words per record, by opcode. */
-const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3, 3, 4, 4, 5]);
+const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3, 3, 4, 4, 5, 3]);
 
 // Messages.
 const BATCH = 1;
@@ -207,6 +211,7 @@ const CARET = 1;
 const SELECTION = 2;
 const SCROLL = 3;
 const PAGE = 4;
+const GONE = 5;
 /** The coalescing name of CONTENT. */
 const CONTENT_NAME = -1;
 
@@ -288,13 +293,15 @@ export class Handle {
 
   /**
    * Its border box as the main thread last told it: with each pointer event,
-   * press, scroll, resize and move heard on it, before its handlers run.
+   * press, scroll, resize and move heard on it, before its handlers run,
+   * and, once read here, before the handlers of any event the view hears.
    * Zero before the first, as a canvas item's before it is laid out; what
    * needs a box as it changes hears the node's `onResize` (`$resizes`,
    * whose first event comes once it is laid out) and `$moves`.
    * @returns {{ x: number, y: number, left: number, top: number, right: number, bottom: number, width: number, height: number }}
    */
   getBoundingClientRect() {
+    if (this.told?.watched !== true) hostOf(this)?.watch(this);
     const b = this.told?.box ?? NOWHERE;
     return { x: b[0], y: b[1], left: b[0], top: b[1], right: b[0] + b[2], bottom: b[1] + b[3], width: b[2], height: b[3] };
   }
@@ -494,6 +501,8 @@ class Told {
   constructor() {
     /** Its border box: x, y, width, height. @type {number[] | null} */
     this.box = null;
+    /** Whether its box is told before every event: the view read it. */
+    this.watched = false;
     /** That box on the page, for a node in a panel of a scene. @type {number[] | null} */
     this.page = null;
     /** How far it is scrolled (left, top), the size inside its border and that of what it scrolls. @type {number[] | null} */
@@ -872,6 +881,9 @@ export class Remote {
     hosts.set(this.container, this).set(this.portal, this);
     /** What its nodes are shown on: their `getRootNode()`. */
     this.surface = new Surface(this);
+    /** The nodes whose box the view reads, by the number they were asked for with; one the view let go is collected. @type {Map<number, WeakRef<Handle>>} */
+    this.watching = new Map();
+    this.watches = 0;
     /** The focused node: told by the main thread as an id until it is asked for (a number), or as the view just asked. @type {Handle | number | null} */
     this.active = null;
     /** Whether the last node told of its way reads right to left. @type {boolean | undefined} */
@@ -1860,6 +1872,14 @@ export class Remote {
     this.ask(node, s, this.put5(s, SELECT_NODE, node.id, start, end, back));
   }
 
+  /** Asks for a node's box, now and whenever an event finds it another. @param {Handle} node */
+  watch(node) {
+    (node.told ??= new Told()).watched = true;
+    const s = this.after(node);
+    this.watching.set(++this.watches, new WeakRef(node));
+    this.ask(node, s, this.put3(s, WATCH_NODE, node.id, this.watches));
+  }
+
   /** The focused node of the view, or null. @returns {Handle | null} */
   focused() {
     if (typeof this.active === 'number') this.active = this.nodeOf(this.active);
@@ -1876,8 +1896,9 @@ export class Remote {
   /** What the main thread tells of nodes, before the events that made it look: four words each, a listener, the id of the node it is on or of one around it, what it says, and the values. @param {any[]} data */
   boxes(data) {
     for (let i = 1; i + 3 < data.length; i += 4) {
-      let node = this.on[data[i]] ?? null;
-      while (node !== null && node.id !== data[i + 1]) node = node.parent;
+      let node = (data[i] === -1 ? this.watching.get(data[i + 1])?.deref() : this.on[data[i]]) ?? null;
+      if (data[i] !== -1) while (node !== null && node.id !== data[i + 1]) node = node.parent;
+      else if (data[i + 2] === GONE) this.watching.delete(data[i + 1]);
       const values = data[i + 3];
       if (node === null || !Array.isArray(values)) continue;
       const told = (node.told ??= new Told());

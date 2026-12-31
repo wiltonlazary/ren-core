@@ -55,11 +55,10 @@ function Live() {
   return { H, surface, down, log, send };
 }
 
-/** A view served to a Live host. @param {import('node:test').TestContext} t @param {(W: any) => any} view */
-async function served(t, view) {
+/** A view served to a Live host. @param {import('node:test').TestContext} t @param {(W: any) => any} view @param {any} [W] */
+async function served(t, view, W = $root('worker')) {
   const live = Live();
   const box = live.H.element('box', null, null);
-  const W = $root('worker');
   const { port1, port2 } = new MessageChannel();
   const connection = connect(port2, live.H, box, { schedule: 'now' });
   const session = serve(() => view(W), { port: port1, root: W });
@@ -102,6 +101,39 @@ describe('a worker\'s nodes', () => {
       ['inner', true, 30, 40, 130, 90, 55, 60, 'touch', 7, 1, true],
       ['outer', true, 10, 20, 310, 220, 55, 60, 'touch', 7, 1, true],
     ]);
+  });
+
+  it('once their box is read, are told it before any event, a key\'s too, until they go', async t => {
+    /** @type {any} */
+    let far = null;
+    /** @type {any[]} */
+    const seen = [];
+    const W = $root('worker');
+    const shown = $signal(W, true);
+    const s = await served(t, () => (
+      <page>
+        <Show when={() => $read(shown)}>{() => <far ref={(/** @type {any} */ n) => (far = n)} />}</Show>
+        <row onKey={() => seen.push(far.getBoundingClientRect().left)} />
+      </page>
+    ), W);
+    const real = s.real('far');
+    let measured = 0;
+    const box = real.getBoundingClientRect;
+    real.getBoundingClientRect = () => (measured++, box());
+    real.box = [5, 0, 10, 10];
+    s.send(s.real('row'), 'key', { key: 'a' });
+    await s.idle();
+    await s.idle();
+    assert.deepEqual([seen, measured, far.getBoundingClientRect().left], [[0], 1, 5], 'told once asked for');
+    real.box = [9, 0, 10, 10];
+    s.send(s.real('row'), 'key', { key: 'a' });
+    await s.idle();
+    assert.deepEqual([seen, measured], [[0, 9], 2]);
+    $write(shown, false);
+    await s.idle();
+    s.send(s.real('row'), 'key', { key: 'a' });
+    await s.idle();
+    assert.deepEqual([seen, measured], [[0, 9, 9], 2], 'out of the view, it is not measured');
   });
 
   it('are the target of an event on them, or the nearest the view holds, and hold the value it tells', async t => {

@@ -950,7 +950,8 @@ on rrx-core's own scheduling:
   it, done once they are applied and presented.
   `getBoundingClientRect()` is the node's box as each pointer event, press,
   scroll, resize and move heard on it found it, told before its handlers
-  run; zero before the first. What follows a box hears the node's
+  run; zero before the first. Once read, it is told anew before the handlers
+  of any event the view hears, where it is another. What follows a box hears the node's
   `onResize` (or `$resizes`: its first event comes once it is laid out) and
   `$moves`. `scrollTop` and `scrollLeft` (settable), `clientWidth`,
   `clientHeight`, `scrollWidth` and `scrollHeight` are told with a scroll
@@ -975,7 +976,8 @@ on rrx-core's own scheduling:
   pages), `button`, `buttons`, `pointerId`, `pointerType`, `isPrimary`, the
   modifier keys, `checked`, `editable`, `focusVisible`
   (a focus or focusin's), `defaultPrevented` (by `prevent`), `rtl` (with a
-  pointerdown, a resize, a move and ArrowLeft and ArrowRight: whether the
+  pointer that comes, moves or presses, a resize, a move and ArrowLeft and
+  ArrowRight: whether the
   node it is heard on reads right to left, as its `Handle`'s `rtl` then
   tells), `currentTarget`, `relatedTarget` and `target`: the `Handle` of
   the node it is on, or the nearest one the view holds, with the event's
@@ -990,10 +992,11 @@ on rrx-core's own scheduling:
   property instead (both modes): event names
   (`prevent="submit"`), a list, or true for press and submit; `key:<key>`
   names one key without Ctrl, Cmd or Alt (`prevent="key:ArrowDown
-  key:Space"`), so a list walked by the arrows leaves the page where it is.
+  key:Space"`), so a list walked by the arrows leaves the page where it is,
+  and `pointerdown` keeps the focus and the selection where they are.
   It cancels on the main thread, synchronously, on the node and what is in
-  it. On the canvases it takes the keys and `contextmenu`; the rest they
-  cancel where the renderer handles it.
+  it. On the canvases it takes the keys, `pointerdown` and `contextmenu`;
+  the rest they cancel where the renderer handles it.
 - With coalescing (on by default), a burst's superseded dispatches are not
   delivered: the worker hears the burst's dispatches as direct mode would,
   with each run of same-path dispatches of pointer motion, scroll, resize or

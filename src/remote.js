@@ -77,6 +77,7 @@ const FOCUS_NODE = 26;
 const CAPTURE_NODE = 27;
 const SCROLL_NODE = 28;
 const SELECT_NODE = 29;
+const WATCH_NODE = 30;
 /** A focus ask's modes (worker.js). */
 const LAST = 2;
 const BLUR = 3;
@@ -106,6 +107,7 @@ const CARET = 1;
 const SELECTION = 2;
 const SCROLL = 3;
 const PAGE = 4;
+const GONE = 5;
 /** Frames polled for an answer in the mailbox after forwarding input. */
 const POLLS = 3;
 /** A record's flags word: six flag bits, a wheel's deltaMode in two, a focus's focusVisible in one, and above them the dispatch number, below 2**30 (it wraps). */
@@ -138,7 +140,7 @@ const PLACED = new Set(['pointerdown', 'pointermove', 'pointerup', 'pointercance
 /** Events an Edit's selection may be read in. */
 const EDITED = new Set(['change', 'input', 'key', 'keydown', 'keyup', 'pointerup', 'press', 'focus', 'focusin', 'select']);
 /** Events that tell the way their node reads, with the arrow keys along a row. */
-const WAYS = new Set(['pointerdown', 'resize', 'move']);
+const WAYS = new Set(['pointerdown', 'pointermove', 'pointerenter', 'resize', 'move']);
 /** What pointed, by its number on the wire. */
 const POINTERS = /** @type {Record<string, number>} */ ({ mouse: 1, pen: 2, touch: 3 });
 
@@ -299,6 +301,8 @@ export class Connection {
     this.owners = [];
     /** The nodes heard scrolling, with their listener: what is resized in one tells how far it scrolls. @type {Map<any, number>} */
     this.scrollers = new Map();
+    /** The nodes whose box the worker read, by its number of them: the node, its id and its box and page as last told. @type {Map<number, { node: any, id: number, told: string }>} */
+    this.watched = new Map();
     /** What the next events' handlers read of their nodes. @type {any[]} */
     this.boxes = [BOXES];
     /** The presses heard and not yet ended, by pointer: the ids of the nodes that heard one, and where the pointer was last. @type {Map<number, { ids: Set<number>, x: number, y: number, type: string, at: any }>} */
@@ -855,6 +859,10 @@ export class Connection {
           if (!(edits[ops[i + 1]] > acked)) this.asks.push(op, nodes[ops[i + 1]], ops[i + 2], ops[i + 3], ops[i + 4]);
           i += 5;
           break;
+        case WATCH_NODE:
+          this.asks.push(op, nodes[ops[i + 1]], ops[i + 1], ops[i + 2], 0);
+          i += 3;
+          break;
         default:
           throw new Error(`REN remote: unknown operation ${op} at word ${i}`);
       }
@@ -876,6 +884,7 @@ export class Connection {
     /** @type {{ error: any } | null} */
     let failure = null;
     let focused = 0;
+    let read = false;
     for (let i = 0; i < asks.length; i += 5) {
       const op = asks[i];
       const node = asks[i + 1];
@@ -886,18 +895,44 @@ export class Connection {
         else if (op === FOCUS_NODE) this.focus(node, asks[i + 2]);
         else if (op === CAPTURE_NODE) this.capture(node, asks[i + 2], asks[i + 3] === 1);
         else if (op === SCROLL_NODE) node[asks[i + 2] === 1 ? 'scrollTop' : 'scrollLeft'] = asks[i + 3];
+        else if (op === WATCH_NODE) read = this.watched.set(asks[i + 3], { node, id: asks[i + 2], told: '' }) !== null;
         else if (op === SELECT_NODE) node.setSelectionRange?.(asks[i + 2], asks[i + 3], asks[i + 4] === 1 ? 'backward' : 'forward');
       } catch (error) {
         if (failure === null) failure = { error };
       }
     }
     asks.length = 0;
+    if (read) this.measure();
     if (focused > 0) {
       this.asked += focused;
       this.look(true);
     }
     void acked;
     if (failure !== null) throw failure.error;
+  }
+
+  /** Tells the worker the boxes it reads that are others than it was told. */
+  measure() {
+    /** @type {any[]} */
+    const boxes = [BOXES];
+    for (const [number, w] of this.watched) {
+      if (this.nodes[w.id] !== w.node) {
+        this.watched.delete(number);
+        boxes.push(-1, number, GONE, []);
+        continue;
+      }
+      // Out of the view, it may come back.
+      let top = w.node;
+      while (top !== null && top !== this.nodes[0] && top !== this.nodes[1]) top = parentOf(top) ?? null;
+      if (top === null) continue;
+      const from = boxes.length;
+      place(boxes, -1, number, w.node);
+      let now = '';
+      for (let i = from + 3; i < boxes.length; i += 4) now += boxes[i].join() + ';';
+      if (now === w.told) boxes.length = from;
+      else w.told = now;
+    }
+    if (boxes.length > 1) this.port.postMessage(boxes, NOTHING);
   }
 
   /** @param {any} node @param {number} mode */
@@ -1191,6 +1226,7 @@ export class Connection {
     this.previous = -1;
     if (out[1] > 0) {
       this.posted = this.groupDispatch;
+      if (this.watched.size > 0) this.measure();
       if (this.boxes.length > 1) {
         this.port.postMessage(this.boxes, NOTHING);
         this.boxes.length = 1;
