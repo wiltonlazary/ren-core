@@ -108,6 +108,7 @@ const SELECTION = 2;
 const SCROLL = 3;
 const PAGE = 4;
 const GONE = 5;
+const TOLD = 6;
 /** Frames polled for an answer in the mailbox after forwarding input. */
 const POLLS = 3;
 /** A record's flags word: six flag bits, a wheel's deltaMode in two, a focus's focusVisible in one, and above them the dispatch number, below 2**30 (it wraps). */
@@ -885,6 +886,8 @@ export class Connection {
     let failure = null;
     let focused = 0;
     let read = false;
+    /** The numbers of what waits for the boxes. @type {number[]} */
+    const waiting = [];
     for (let i = 0; i < asks.length; i += 5) {
       const op = asks[i];
       const node = asks[i + 1];
@@ -895,6 +898,7 @@ export class Connection {
         else if (op === FOCUS_NODE) this.focus(node, asks[i + 2]);
         else if (op === CAPTURE_NODE) this.capture(node, asks[i + 2], asks[i + 3] === 1);
         else if (op === SCROLL_NODE) node[asks[i + 2] === 1 ? 'scrollTop' : 'scrollLeft'] = asks[i + 3];
+        else if (op === WATCH_NODE && asks[i + 4] === TOLD) read = waiting.push(asks[i + 3]) > 0;
         else if (op === WATCH_NODE) read = this.watched.set(asks[i + 3], { node, id: asks[i + 2], what: asks[i + 4], told: '' }) !== null;
         else if (op === SELECT_NODE) node.setSelectionRange?.(asks[i + 2], asks[i + 3], asks[i + 4] === 1 ? 'backward' : 'forward');
       } catch (error) {
@@ -902,7 +906,7 @@ export class Connection {
       }
     }
     asks.length = 0;
-    if (read) this.measure();
+    if (read) this.measure(waiting);
     if (focused > 0) {
       this.asked += focused;
       this.look(true);
@@ -911,8 +915,8 @@ export class Connection {
     if (failure !== null) throw failure.error;
   }
 
-  /** Tells the worker the boxes and the scrolls it reads that are others than it was told. */
-  measure() {
+  /** Tells the worker the boxes and the scrolls it reads that are others than it was told, then what waits for them. @param {number[]} [waiting] */
+  measure(waiting = []) {
     /** @type {any[]} */
     const boxes = [BOXES];
     for (const [number, w] of this.watched) {
@@ -933,6 +937,7 @@ export class Connection {
       if (now === w.told) boxes.length = from;
       else w.told = now;
     }
+    for (const number of waiting) boxes.push(-1, number, TOLD, []);
     if (boxes.length > 1) this.port.postMessage(boxes, NOTHING);
   }
 

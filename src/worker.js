@@ -66,7 +66,7 @@
 //       the focus from it)   CAPTURE node pointer on (keep a pointer on it,
 //       or let it go)   SCROLL node axis num   SELECT node start end back
 //       WATCH node number what (tell its box, or how far it scrolls, from
-//       now on, by that number)
+//       now on, by that number; TOLD: say when they are told)
 //       (each done, in order with the REVEALs, once the message is applied
 //       and presented)
 //     PLAN plan side (a compiled template's tree, once per plan, urgent)
@@ -213,6 +213,7 @@ const SELECTION = 2;
 const SCROLL = 3;
 const PAGE = 4;
 const GONE = 5;
+const TOLD = 6;
 /** The coalescing name of CONTENT. */
 const CONTENT_NAME = -1;
 
@@ -896,6 +897,8 @@ export class Remote {
     /** The nodes whose box or scroll the view reads, by the number they were asked for with; one the view let go is collected. @type {Map<number, WeakRef<Handle>>} */
     this.watching = new Map();
     this.watches = 0;
+    /** What waits for the boxes, by number. @type {Map<number, { callback: () => void, again: boolean }>} */
+    this.waiting = new Map();
     /** The focused node: told by the main thread as an id until it is asked for (a number), or as the view just asked. @type {Handle | number | null} */
     this.active = null;
     /** Whether the last node told of its way reads right to left. @type {boolean | undefined} */
@@ -1884,6 +1887,35 @@ export class Remote {
     this.ask(node, s, this.put5(s, SELECT_NODE, node.id, start, end, back));
   }
 
+  /**
+   * Calls back once the boxes and scrolls the view reads are told as they
+   * lie with every change made so far, and again when it read one there for
+   * the first time. Returns the cancel.
+   * @param {() => void} callback @param {boolean} [again]
+   */
+  measured(callback, again = false) {
+    const number = ++this.watches;
+    this.waiting.set(number, { callback, again });
+    const node = this.container;
+    const s = this.after(node);
+    this.ask(node, s, this.put4(s, WATCH_NODE, node.id, number, TOLD));
+    return () => {
+      this.waiting.delete(number);
+    };
+  }
+
+  /** Runs what waited for the boxes told (`measured`). @param {number} number */
+  answered(number) {
+    const wait = this.waiting.get(number);
+    if (wait === undefined) return;
+    this.waiting.delete(number);
+    if (this.closed || this.root.closed) return;
+    const asked = this.watches;
+    $batch(this.root, wait.callback);
+    if (this.watches !== asked && !wait.again) this.measured(wait.callback, true);
+    this.flush();
+  }
+
   /** Asks for a node's box or scroll, now and whenever an event finds it another. @param {Handle} node @param {number} what */
   watch(node, what) {
     (node.told ??= new Told()).watched |= 1 << what;
@@ -1907,19 +1939,23 @@ export class Remote {
 
   /** What the main thread tells of nodes, before the events that made it look: four words each, a listener, the id of the node it is on or of one around it, what it says, and the values. @param {any[]} data */
   boxes(data) {
+    /** @type {number[]} */
+    const told = [];
     for (let i = 1; i + 3 < data.length; i += 4) {
       let node = (data[i] === -1 ? this.watching.get(data[i + 1])?.deref() : this.on[data[i]]) ?? null;
       if (data[i] !== -1) while (node !== null && node.id !== data[i + 1]) node = node.parent;
       else if (data[i + 2] === GONE) this.watching.delete(data[i + 1]);
+      else if (data[i + 2] === TOLD) told.push(data[i + 1]);
       const values = data[i + 3];
       if (node === null || !Array.isArray(values)) continue;
-      const told = (node.told ??= new Told());
-      if (data[i + 2] === BOX) told.box = values;
-      else if (data[i + 2] === CARET) told.caret = values;
-      else if (data[i + 2] === SELECTION) told.selection = values;
-      else if (data[i + 2] === SCROLL) told.scroll = values;
-      else if (data[i + 2] === PAGE) told.page = values;
+      const own = (node.told ??= new Told());
+      if (data[i + 2] === BOX) own.box = values;
+      else if (data[i + 2] === CARET) own.caret = values;
+      else if (data[i + 2] === SELECTION) own.selection = values;
+      else if (data[i + 2] === SCROLL) own.scroll = values;
+      else if (data[i + 2] === PAGE) own.page = values;
     }
+    for (const number of told) this.answered(number);
   }
 
   /** A region's viewport, as the main thread reports it. @param {any[]} data */
