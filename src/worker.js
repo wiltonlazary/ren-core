@@ -191,6 +191,8 @@ const OVERTAKE = 4;
 const STARVE = 100;
 /** Scalars per event record: seq, listener, generation, flags, button, x, y, dx, dy, value, key, code, more, pointer, target, related. */
 const RECORD = 16;
+/** The most times a measurement runs, one that reads new nodes at each. */
+const ROUNDS = 8;
 /** The fewest deferred operations a message carries while any wait. */
 const MINIMUM = 256;
 /** A handle's flags: the host ignores children inserted into it (an Edit); a kind that takes the focus; a `tabIndex` that has it take the focus; one out of the Tab order; disabled. */
@@ -897,7 +899,9 @@ export class Remote {
     /** The nodes whose box or scroll the view reads, by the number they were asked for with; one the view let go is collected. @type {Map<number, WeakRef<Handle>>} */
     this.watching = new Map();
     this.watches = 0;
-    /** What waits for the boxes, by number. @type {Map<number, { callback: () => void, again: boolean }>} */
+    /** The boxes and scrolls asked for so far. */
+    this.reads = 0;
+    /** What waits for the boxes, by number. @type {Map<number, { callback: () => void, left: number, off: boolean }>} */
     this.waiting = new Map();
     /** The focused node: told by the main thread as an id until it is asked for (a number), or as the view just asked. @type {Handle | number | null} */
     this.active = null;
@@ -1889,19 +1893,23 @@ export class Remote {
 
   /**
    * Calls back once the boxes and scrolls the view reads are told as they
-   * lie with every change made so far, and again when it read one there for
-   * the first time. Returns the cancel.
-   * @param {() => void} callback @param {boolean} [again]
+   * lie with every change made so far, and again each time it read one there
+   * for the first time (what it reads by what it read). Returns the cancel.
+   * @param {() => void} callback
    */
-  measured(callback, again = false) {
+  measured(callback) {
+    const wait = { callback, left: ROUNDS, off: false };
+    this.wait(wait);
+    return () => void (wait.off = true);
+  }
+
+  /** @param {{ callback: () => void, left: number, off: boolean }} wait */
+  wait(wait) {
     const number = ++this.watches;
-    this.waiting.set(number, { callback, again });
+    this.waiting.set(number, wait);
     const node = this.container;
     const s = this.after(node);
     this.ask(node, s, this.put4(s, WATCH_NODE, node.id, number, TOLD));
-    return () => {
-      this.waiting.delete(number);
-    };
   }
 
   /** Runs what waited for the boxes told (`measured`). @param {number} number */
@@ -1909,10 +1917,10 @@ export class Remote {
     const wait = this.waiting.get(number);
     if (wait === undefined) return;
     this.waiting.delete(number);
-    if (this.closed || this.root.closed) return;
-    const asked = this.watches;
+    if (wait.off || this.closed || this.root.closed) return;
+    const read = this.reads;
     $batch(this.root, wait.callback);
-    if (this.watches !== asked && !wait.again) this.measured(wait.callback, true);
+    if (this.reads !== read && --wait.left > 0 && !wait.off) this.wait(wait);
     this.flush();
   }
 
@@ -1920,6 +1928,7 @@ export class Remote {
   watch(node, what) {
     (node.told ??= new Told()).watched |= 1 << what;
     const s = this.after(node);
+    this.reads++;
     this.watching.set(++this.watches, new WeakRef(node));
     this.ask(node, s, this.put4(s, WATCH_NODE, node.id, this.watches, what));
   }

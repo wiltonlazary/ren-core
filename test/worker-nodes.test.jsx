@@ -141,15 +141,24 @@ describe('a worker\'s nodes', () => {
     assert.deepEqual([seen, measured], [[0, 9, 9], 3], 'out of the view, it is not measured');
   });
 
-  it('measured: calls back once what is read lies as the changes made leave it, again for one read there first, not once cancelled', async t => {
+  it('measured: calls back once what is read lies as the changes made leave it, again while it reads one there first, not once cancelled', async t => {
     /** @type {any} */
     let box = null;
+    /** @type {any} */
+    let far = null;
     /** @type {any} */
     let H = null;
     const W = $root('worker');
     const wide = $signal(W, 10);
-    const s = await served(t, () => ((H = $surface()), <box2 ref={(/** @type {any} */ n) => (box = n)} width={() => $read(wide)} />), W);
+    const s = await served(t, () => ((H = $surface()), (
+      <box2 ref={(/** @type {any} */ n) => (box = n)} width={() => $read(wide)}>
+        <box3 ref={(/** @type {any} */ n) => (far = n)} />
+      </box2>
+    )), W);
     const real = s.real('box2');
+    const inner = s.real('box3');
+    inner.scrollHeight = 7;
+    inner.getBoundingClientRect = () => ({ x: 0, y: 0, width: 3, height: 1 });
     real.getBoundingClientRect = () => ({ x: 0, y: 0, width: real.props.width, height: 1 });
     /** @type {number[]} */
     const seen = [];
@@ -157,6 +166,13 @@ describe('a worker\'s nodes', () => {
     H.measured(read);
     for (let i = 0; i < 4; i++) await s.idle();
     assert.deepEqual(seen, [0, 10]);
+    // What it reads by what it read is told too, round after round; a cancel ends those left.
+    /** @type {any[]} */
+    const steps = [];
+    const chain = () => void steps.push(far.scrollHeight > 0 ? far.scrollHeight + (far.getBoundingClientRect().width || 0) : 0);
+    H.measured(chain);
+    for (let i = 0; i < 6; i++) await s.idle();
+    assert.deepEqual(steps, [0, 7, 10]);
     $write(wide, 50);
     H.measured(read);
     H.measured(() => seen.push(-1))();
