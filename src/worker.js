@@ -62,6 +62,11 @@
 //     UNVIEW follower
 //     REVEAL scroller node (scroll node into sight in scroller, as reveal.js
 //       does, once the message is applied and presented)
+//     FOCUS node mode (focus the node, its first or last focusable, or take
+//       the focus from it)   CAPTURE node pointer on (keep a pointer on it,
+//       or let it go)   SCROLL node axis num   SELECT node start end back
+//       (each done, in order with the REVEALs, once the message is applied
+//       and presented)
 //     PLAN plan side (a compiled template's tree, once per plan, urgent)
 //     CLONE plan first parent (an instance of a plan: ids first … first +
 //       refs - 1)
@@ -85,7 +90,16 @@
 // (a record's flags word carries six flag bits, then a wheel's deltaMode in
 // two bits, a focus's focusVisible in one, and above them the number of the
 // main-thread dispatch it came from, 0 for none: its records are one event
-// here, and a stopPropagation skips the later ones),
+// here, and a stopPropagation skips the later ones; its `more` word says
+// what pointed in two bits, whether it is primary, whether an input method
+// composes, whether the key repeats, whether it was prevented, whether the
+// way its node reads is known and is right to left, and above them the
+// buttons held; its target and related are node ids, -1 for none held),
+// [BOXES, ...listener, id, what, values] right before the EVENT whose
+// handlers read them there: the box of the node a pointer event, a press, a
+// scroll, a resize or a move is heard on, a resize's scrolling node's too,
+// and an Edit's caret row and selection; [FOCUS, id, asks] when the focused
+// node is another, or once FOCUS records were answered (asks: how many),
 // [RETURN, ops, nums | null, apply ms, present ms, records, number, late],
 // [SYNC, token], [POST, seq, lane, data]; [ROOT, id, entries, props, view,
 // protocol, regional] first, on which the view builds (an application root's id, which
@@ -137,8 +151,12 @@ const CLONE_WITH = 22;
 const VIEW = 23;
 const UNVIEW = 24;
 const REVEAL_NODE = 25;
+const FOCUS_NODE = 26;
+const CAPTURE_NODE = 27;
+const SCROLL_NODE = 28;
+const SELECT_NODE = 29;
 /** Words per record, by opcode. */
-const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3]);
+const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3, 3, 4, 4, 5]);
 
 // Messages.
 const BATCH = 1;
@@ -157,6 +175,8 @@ const PROPS = 7;
 const MAILBOX = 8;
 const VIEWPORT = 9;
 const REGION = 10;
+const BOXES = 11;
+const FOCUS = 12;
 
 const HEADER = 4;
 const URGENT = 1;
@@ -164,12 +184,29 @@ const MORE = 2;
 const OVERTAKE = 4;
 /** Milliseconds a deferred backlog may wait behind answers to input. */
 const STARVE = 100;
-/** Scalars per event record: seq, listener, generation, flags, button, x, y, dx, dy, value, key. */
-const RECORD = 11;
+/** Scalars per event record: seq, listener, generation, flags, button, x, y, dx, dy, value, key, code, more, pointer, target, related. */
+const RECORD = 16;
 /** The fewest deferred operations a message carries while any wait. */
 const MINIMUM = 256;
-/** A handle's flag: the host ignores children inserted into it (an Edit). */
+/** A handle's flags: the host ignores children inserted into it (an Edit); a kind that takes the focus; a `tabIndex` that has it take the focus; one out of the Tab order; disabled. */
 const LEAF = 1;
+const TAKES = 2;
+const TABBED = 4;
+const OUT = 8;
+const DISABLED = 16;
+/** The kinds that take the focus by themselves. */
+const FOCUSED = new Set(['Edit', 'Action', 'button', 'input', 'textarea', 'select']);
+/** A focus ask's mode: what takes it (the node, its first focusable, its last one, none), and whether no box scrolls to it. */
+const FIRST = 1;
+const LAST = 2;
+const BLUR = 3;
+const STILL = 4;
+/** What a BOXES entry says of its node. */
+const BOX = 0;
+const CARET = 1;
+const SELECTION = 2;
+const SCROLL = 3;
+const PAGE = 4;
 /** The coalescing name of CONTENT. */
 const CONTENT_NAME = -1;
 
@@ -240,15 +277,297 @@ export class Handle {
     this.sl = 0;
     /** Further slots, as name, position, lane triples. @type {number[] | null} */
     this.more = null;
+    /** What the main thread last told of the node, null before it did. @type {Told | null} */
+    this.told = null;
   }
 
-  /** `reveal(this, node)`: asks the main thread, which has the boxes. Nothing out of a worker's view. @param {any} node */
+  /** `reveal(this, node)`: asks the main thread, which lays out. Nothing out of a worker's view. @param {any} node */
   [REVEAL](node) {
-    /** @type {Handle} */
-    let top = this;
-    while (top.parent !== null) top = top.parent;
-    if (node instanceof Handle) hosts.get(top)?.reveal(this, node);
+    if (node instanceof Handle) hostOf(this)?.reveal(this, node);
   }
+
+  /**
+   * Its border box as the main thread last told it: with each pointer event,
+   * press, scroll, resize and move heard on it, before its handlers run.
+   * Zero before the first, as a canvas item's before it is laid out; what
+   * needs a box as it changes hears the node's `onResize` (`$resizes`,
+   * whose first event comes once it is laid out) and `$moves`.
+   * @returns {{ x: number, y: number, left: number, top: number, right: number, bottom: number, width: number, height: number }}
+   */
+  getBoundingClientRect() {
+    const b = this.told?.box ?? NOWHERE;
+    return { x: b[0], y: b[1], left: b[0], top: b[1], right: b[0] + b[2], bottom: b[1] + b[3], width: b[2], height: b[3] };
+  }
+
+  /** How far it is scrolled down, as last told; setting it asks the main thread, which clamps it and sends `scroll`. */
+  get scrollTop() {
+    return this.told?.scroll?.[1] ?? 0;
+  }
+
+  set scrollTop(top) {
+    this.scroll(1, top);
+  }
+
+  /** How far it is scrolled across, as `scrollTop`. */
+  get scrollLeft() {
+    return this.told?.scroll?.[0] ?? 0;
+  }
+
+  set scrollLeft(left) {
+    this.scroll(0, left);
+  }
+
+  /** @param {0 | 1} axis @param {any} to */
+  scroll(axis, to) {
+    const offset = Number(to);
+    const host = Number.isFinite(offset) ? hostOf(this) : undefined;
+    if (host === undefined) return;
+    host.scroll(this, axis, offset);
+    // Read back as set until the main thread tells where it went.
+    const told = (this.told ??= new Told());
+    told.scroll = told.scroll?.slice() ?? [0, 0, 0, 0, 0, 0];
+    told.scroll[axis] = offset;
+  }
+
+  /** The width inside its border and bar, as last told. */
+  get clientWidth() {
+    return this.told?.scroll?.[2] ?? 0;
+  }
+
+  get clientHeight() {
+    return this.told?.scroll?.[3] ?? 0;
+  }
+
+  /** The width of what it scrolls, as last told. */
+  get scrollWidth() {
+    return this.told?.scroll?.[4] ?? 0;
+  }
+
+  get scrollHeight() {
+    return this.told?.scroll?.[5] ?? 0;
+  }
+
+  /** A field's value and a box's check, as the last event heard on it told them; undefined before. */
+  get value() {
+    return this.told?.value;
+  }
+
+  set value(value) {
+    hostOf(this)?.set(this, 'value', value, undefined);
+    (this.told ??= new Told()).value = value;
+  }
+
+  get checked() {
+    return this.told?.checked;
+  }
+
+  set checked(checked) {
+    hostOf(this)?.set(this, 'checked', checked, undefined);
+    (this.told ??= new Told()).checked = checked;
+  }
+
+  /** An Edit's caret row and rows, as the last arrow heard in it told them (`caretRow()` of the renderers); one row before. @returns {{ row: number, rows: number }} */
+  caretRow() {
+    const c = this.told?.caret;
+    return c == null ? { row: 0, rows: 1 } : { row: c[0], rows: c[1] };
+  }
+
+  /** Where an Edit's selection starts and ends, as the last event heard on it told them; undefined before. */
+  get selectionStart() {
+    return this.told?.selection?.[0];
+  }
+
+  get selectionEnd() {
+    return this.told?.selection?.[1];
+  }
+
+  get selectionDirection() {
+    const s = this.told?.selection;
+    return s == null ? undefined : s[2] === 1 ? 'backward' : 'forward';
+  }
+
+  /** Selects an Edit's text on the main thread, once the changes made before it are applied; let go when the user has edited it since. @param {number} start @param {number} end @param {string} [direction] */
+  setSelectionRange(start, end, direction = 'none') {
+    const host = hostOf(this);
+    if (host === undefined || !(start >= 0) || !(end >= 0)) return;
+    const back = direction === 'backward' ? 1 : 0;
+    host.select(this, start | 0, end | 0, back);
+    (this.told ??= new Told()).selection = [start | 0, end | 0, back];
+  }
+
+  /**
+   * Focuses it on the main thread, once the changes made before it are
+   * applied and presented. `getRootNode().activeElement` says it at once
+   * when it is of a kind that takes the focus, and what took it once the
+   * main thread answers.
+   * @param {{ preventScroll?: boolean }} [options]
+   */
+  focus(options) {
+    const host = hostOf(this);
+    if (host === undefined) return;
+    host.focus(this, options?.preventScroll === true ? STILL : 0);
+    if (takes(this)) host.active = this;
+  }
+
+  /** Takes the focus from it, as `focus` gives it. */
+  blur() {
+    const host = hostOf(this);
+    if (host === undefined) return;
+    host.focus(this, BLUR);
+    const active = host.focused();
+    if (active === this) host.active = null;
+  }
+
+  /** The first focusable inside it, as ren-core's `$focus` asks: whether the view holds one there. @param {{ preventScroll?: boolean }} [options] */
+  focusFirst(options) {
+    return seek(this, false, options);
+  }
+
+  /** @param {{ preventScroll?: boolean }} [options] */
+  focusLast(options) {
+    return seek(this, true, options);
+  }
+
+  /**
+   * Keeps a pointer's moves and its release on it until the release, as an
+   * element's. The ask crosses to the main thread; a press that ended
+   * before it came ends here with `pointercancel`.
+   * @param {number} [id] an event's `pointerId`
+   */
+  setPointerCapture(id = 1) {
+    const host = hostOf(this);
+    if (host === undefined) return;
+    host.captures.set(id, this);
+    host.capture(this, id, 1);
+  }
+
+  /** @param {number} [id] */
+  releasePointerCapture(id = 1) {
+    if (!this.hasPointerCapture(id)) return;
+    const host = /** @type {Remote} */ (hostOf(this));
+    host.captures.delete(id);
+    host.capture(this, id, 0);
+  }
+
+  /** @param {number} [id] */
+  hasPointerCapture(id = 1) {
+    return hostOf(this)?.captures.get(id) === this;
+  }
+
+  /**
+   * What it is shown on: its `activeElement` is the focused node of the
+   * view, null when none of them is. In a panel of a three.js scene,
+   * `panel` is true and `screen` tells where a box of the panel shows on
+   * the page, as last told of the node. Null out of a worker's view.
+   */
+  getRootNode() {
+    const host = hostOf(this);
+    if (host === undefined) return null;
+    const told = this.told;
+    return told?.box != null && told.page !== null ? new Pane(host, told.box, told.page) : host.surface;
+  }
+}
+
+/** The box of a node nothing was told of. @type {number[]} */
+const NOWHERE = [0, 0, 0, 0];
+
+/** What the main thread told of a node, last. */
+class Told {
+  constructor() {
+    /** Its border box: x, y, width, height. @type {number[] | null} */
+    this.box = null;
+    /** That box on the page, for a node in a panel of a scene. @type {number[] | null} */
+    this.page = null;
+    /** How far it is scrolled (left, top), the size inside its border and that of what it scrolls. @type {number[] | null} */
+    this.scroll = null;
+    /** @type {string | undefined} */
+    this.value = undefined;
+    /** @type {boolean | undefined} */
+    this.checked = undefined;
+    /** Its caret's row and its rows. @type {number[] | null} */
+    this.caret = null;
+    /** Its selection: start, end, 1 when the caret is at the start. @type {number[] | null} */
+    this.selection = null;
+  }
+}
+
+/** What a worker's nodes are shown on (a node's `getRootNode()`). */
+class Surface {
+  /** @param {Remote} host */
+  constructor(host) {
+    this.host = host;
+  }
+
+  /** The focused node of the view, or null. @returns {Handle | null} */
+  get activeElement() {
+    return this.host.focused();
+  }
+}
+
+/** The panel of a scene a node is in: where the panel's pixels show on the page, by the node's own box there and here. */
+class Pane extends Surface {
+  /** @param {Remote} host @param {number[]} box @param {number[]} page */
+  constructor(host, box, page) {
+    super(host);
+    this.box = box;
+    this.page = page;
+    this.panel = true;
+  }
+
+  /** @param {any} _canvas @param {number} x @param {number} y @param {number} right @param {number} bottom */
+  screen(_canvas, x, y, right, bottom) {
+    const { box, page } = this;
+    const w = box[2] > 0 ? page[2] / box[2] : 1;
+    const h = box[3] > 0 ? page[3] / box[3] : 1;
+    return [page[0] + (x - box[0]) * w, page[1] + (y - box[1]) * h, (right - x) * w, (bottom - y) * h];
+  }
+}
+
+/** The Host whose view a node is in, or undefined. @param {Handle} node */
+function hostOf(node) {
+  while (node.parent !== null) node = node.parent;
+  return hosts.get(node);
+}
+
+/** Whether a node takes the focus, by its kind and what the view set on it. @param {Handle} node */
+const takes = node => (node.flags & (TAKES | TABBED)) !== 0 && (node.flags & DISABLED) === 0;
+
+/** Asks for the focus on the first (or last) focusable below a node: whether the view holds one. @param {Handle} node @param {boolean} last @param {{ preventScroll?: boolean }} [options] */
+function seek(node, last, options) {
+  const found = below(node, last);
+  const host = found === null ? undefined : hostOf(node);
+  if (host === undefined) return false;
+  host.focus(node, (last ? LAST : FIRST) | (options?.preventScroll === true ? STILL : 0));
+  host.active = found;
+  return true;
+}
+
+/** The first (or last) node below one that Tab reaches, or null. @param {Handle} node @param {boolean} last @returns {Handle | null} */
+function below(node, last) {
+  for (let n = last ? node.last : node.first; n !== null; n = last ? n.prev : n.next) {
+    const own = takes(n) && (n.flags & OUT) === 0;
+    if (own && !last) return n;
+    const inner = below(n, last);
+    if (inner !== null) return inner;
+    if (own) return n;
+  }
+  return null;
+}
+
+/** The node of an id in the tree below one, itself too, or null. @param {Handle} top @param {number} id @returns {Handle | null} */
+function find(top, id) {
+  /** @type {Handle | null} */
+  let n = top;
+  while (n !== null) {
+    if (n.id === id) return n;
+    if (n.first !== null) n = n.first;
+    else {
+      while (n !== null && n !== top && n.next === null) n = n.parent;
+      if (n === null || n === top) return null;
+      n = n.next;
+    }
+  }
+  return null;
 }
 
 /** The Host of each container and portal layer: what a node's topmost ancestor belongs to while the node is in its view. @type {WeakMap<Handle, Remote>} */
@@ -305,8 +624,9 @@ export class Input {
   /**
    * @param {string} type @param {number} flags @param {number} button @param {number} x @param {number} y
    * @param {number} dx @param {number} dy @param {string | null} value @param {string | null} key
+   * @param {string | null} code @param {number} more @param {number} pointer
    */
-  constructor(type, flags, button, x, y, dx, dy, value, key) {
+  constructor(type, flags, button, x, y, dx, dy, value, key, code = null, more = 0, pointer = 1) {
     /** The ren-core event name (press, change, key, …, or a DOM event name). */
     this.type = type;
     /** An edit's value (change, submit, input). */
@@ -332,11 +652,59 @@ export class Input {
     /** A resize's new border box (its x and y on the wire). */
     this.width = type === 'resize' ? x : 0;
     this.height = type === 'resize' ? y : 0;
+    /** The key's place on the keyboard (key, keydown), as the DOM's `code`. */
+    this.code = code;
+    /** What pointed: 'mouse', 'pen', 'touch', or '' when the event says none. */
+    this.pointerType = POINTERS[more & 3];
+    this.isPrimary = (more & 4) !== 0;
+    /** An input method is composing a word: the key is its own. */
+    this.isComposing = (more & 8) !== 0;
+    this.repeat = (more & 16) !== 0;
+    /** What the main thread had prevented (the `prevent` property) before it crossed. */
+    this.defaultPrevented = (more & 32) !== 0;
+    /** Whether the node it is heard on reads right to left; undefined where the renderer does not say. @type {boolean | undefined} */
+    this.rtl = (more & 64) !== 0 ? (more & 128) !== 0 : undefined;
+    /** The buttons held, as the DOM's `buttons`. */
+    this.buttons = more >>> 8;
+    /** The pointer's id, as the DOM's (1 for an event of none). */
+    this.pointerId = pointer;
+    /** The node whose handler hears it. @type {Handle | null} */
+    this.currentTarget = null;
+    /** The ids of the node it is on and of the other node of a focus or a pointer that moved, 0 below what is held. */
+    this.at = -1;
+    this.other = -1;
+    /** @type {Handle | null} */
+    this.found = null;
   }
 
-  /** The event itself, so `event.target.value` reads as on the DOM. */
+  /**
+   * The node it is on: the nearest the view holds, its `value` and
+   * `checked` as the event told them. The event itself where that is not
+   * known, so `event.target.value` reads as on the DOM.
+   * @returns {any}
+   */
   get target() {
-    return this;
+    return this.found ?? (this.found = this.seek(this.at)) ?? this;
+  }
+
+  /** The node the focus or the pointer came from or goes to, when the view holds it, else null. @returns {Handle | null} */
+  get relatedTarget() {
+    return this.seek(this.other);
+  }
+
+  /** The node of an id: below the one it is heard on, or anywhere in the view. @param {number} id @returns {Handle | null} */
+  seek(id) {
+    const from = this.currentTarget;
+    if (id < 0 || from === null) return null;
+    return find(from, id) ?? hostOf(from)?.nodeOf(id) ?? null;
+  }
+
+  get clientX() {
+    return this.x;
+  }
+
+  get clientY() {
+    return this.y;
   }
 
   /** Cannot cross the worker boundary; use the `prevent` property. */
@@ -347,16 +715,18 @@ export class Input {
     stopped.add(this);
   }
 
-  /** The primary pointer's id, as the DOM's. */
-  get pointerId() {
-    return 1;
+  /** Keeps the pointer on the node it is heard on (its `setPointerCapture`). */
+  setPointerCapture() {
+    this.currentTarget?.setPointerCapture(this.pointerId);
   }
 
-  /** Pointer capture cannot cross the worker boundary: a handler here asks for it in vain (the page's own renderer decides). */
-  setPointerCapture() {}
-
-  releasePointerCapture() {}
+  releasePointerCapture() {
+    this.currentTarget?.releasePointerCapture(this.pointerId);
+  }
 }
+
+/** What pointed, by its number on the wire. */
+const POINTERS = ['', 'mouse', 'pen', 'touch'];
 
 /**
  * The scheduling lane of work posted to the worker: `urgent` answers input,
@@ -450,6 +820,8 @@ export class Remote {
     this.construct = options.construct === undefined ? undefined : new Set(options.construct);
     /** Per plan, the value indexes of its construct props. @type {WeakMap<object, number[]>} */
     this.constructs = new WeakMap();
+    /** Per plan, its held nodes' flags. @type {WeakMap<object, number[]>} */
+    this.kinds = new WeakMap();
     this.lanes = options.lanes !== false;
     this.coalesce = options.coalesce !== false;
     this.backpressure = options.backpressure !== false;
@@ -478,6 +850,14 @@ export class Remote {
     this.container = new Handle(0, 0);
     this.portal = new Handle(1, 0);
     hosts.set(this.container, this).set(this.portal, this);
+    /** What its nodes are shown on: their `getRootNode()`. */
+    this.surface = new Surface(this);
+    /** The focused node: told by the main thread as an id until it is asked for (a number), or as the view just asked. @type {Handle | number | null} */
+    this.active = null;
+    /** The focus asks sent: what the main thread tells before it answered them is late. */
+    this.asked = 0;
+    /** The nodes the view keeps a pointer on, by its id. @type {Map<number, Handle>} */
+    this.captures = new Map();
     // Listeners: handler, generation and name by listener id.
     /** @type {(((event: any) => void) | null)[]} */
     this.handlers = [];
@@ -485,6 +865,8 @@ export class Remote {
     this.gens = [];
     /** @type {string[]} */
     this.types = [];
+    /** The node each is on. @type {(Handle | null)[]} */
+    this.on = [];
     /** @type {number[]} */
     this.spareIds = [];
     this.nextListener = 0;
@@ -756,7 +1138,7 @@ export class Remote {
   element(tag, props, parent = null) {
     const s = this.pick();
     const up = this.up(s, parent);
-    const h = new Handle(this.alloc(), tag === 'Edit' ? LEAF : 0);
+    const h = new Handle(this.alloc(), tag === 'Edit' ? LEAF | TAKES : FOCUSED.has(tag) ? TAKES : 0);
     const construct = this.construct;
     if (construct !== undefined && props != null) {
       /** @type {Record<string, any> | null} */
@@ -821,6 +1203,7 @@ export class Remote {
     }
     const refs = plan.refs;
     const up = plan.up;
+    const kinds = this.kindsOf(plan);
     const n = refs.length;
     const first = this.nextId;
     this.nextId += n;
@@ -837,7 +1220,7 @@ export class Remote {
     /** @type {Handle[]} */
     const out = new Array(n);
     for (let r = 0; r < n; r++) {
-      const h = this.created(new Handle(first + r, 0), at, s);
+      const h = this.created(new Handle(first + r, kinds[r]), at, s);
       out[r] = h;
       if (r > 0) {
         const parent = out[up[r]];
@@ -849,6 +1232,34 @@ export class Remote {
       }
     }
     return out;
+  }
+
+  /** The flags of a plan's held nodes: how each takes the focus, by its tag and static props. @param {import('./core.js').Plan} plan @returns {number[]} */
+  kindsOf(plan) {
+    let out = this.kinds.get(plan);
+    if (out !== undefined) return out;
+    /** @type {number[]} */
+    const flags = [];
+    let position = 0;
+    /** @param {any[]} node */
+    const walk = node => {
+      const self = position++;
+      if (plan.refs[flags.length] === self) {
+        let own = FOCUSED.has(node[0]) ? TAKES : 0;
+        for (const name in node[1]) own = marked(own, name, node[1][name]);
+        flags.push(own);
+      }
+      for (const child of node[2]) {
+        if (Array.isArray(child)) walk(child);
+        else if (typeof child === 'string' || node[2].length > 1) {
+          if (plan.refs[flags.length] === position) flags.push(0);
+          position++;
+        }
+      }
+    };
+    walk(plan.tree);
+    this.kinds.set(plan, flags);
+    return flags;
   }
 
   /** The value indexes of a plan's construct props. @param {import('./core.js').Plan} plan @returns {number[]} */
@@ -896,6 +1307,7 @@ export class Remote {
       this.touch(node);
       if (value instanceof Handle) this.touch(value);
     }
+    if (name === 'tabIndex' || name === 'disabled') node.flags = marked(node.flags, name, value);
     const nm = this.name(name);
     let op;
     switch (typeof value) {
@@ -974,6 +1386,7 @@ export class Remote {
     this.gens[id] = gen;
     this.handlers[id] = handler;
     this.types[id] = name;
+    this.on[id] = node;
     s.room(5);
     const n = s.n;
     const o = s.ops;
@@ -989,6 +1402,7 @@ export class Remote {
     return () => {
       if (this.handlers[id] !== handler || this.gens[id] !== gen) return;
       this.handlers[id] = null;
+      this.on[id] = null;
       this.spareIds.push(id);
       const t = this.pick();
       if (t === this.hi) this.touch(node);
@@ -1297,6 +1711,13 @@ export class Remote {
       case REGION:
         this.region(data);
         break;
+      case BOXES:
+        this.boxes(data);
+        break;
+      case FOCUS:
+        // Told before it answered the last ask: another comes.
+        if (data[2] === this.asked) this.active = data[1] >= 0 ? data[1] : null;
+        break;
     }
   }
 
@@ -1378,6 +1799,74 @@ export class Remote {
     queueMicrotask(() => this.flush());
   }
 
+  /** The stream an ask of a node goes in, after the changes made to it. @param {Handle} node */
+  after(node) {
+    const s = this.pick();
+    if (s === this.hi) this.touch(node);
+    return s;
+  }
+
+  /** Notes an ask of a node, posted as a `reveal` is. @param {Handle} node @param {Stream} s @param {number} at */
+  ask(node, s, at) {
+    if (s === this.lo) node.low = at;
+    else node.high = at;
+    queueMicrotask(() => this.flush());
+  }
+
+  /** @param {Handle} node @param {number} mode */
+  focus(node, mode) {
+    const s = this.after(node);
+    this.asked++;
+    this.ask(node, s, this.put3(s, FOCUS_NODE, node.id, mode));
+  }
+
+  /** @param {Handle} node @param {number} pointer @param {0 | 1} on */
+  capture(node, pointer, on) {
+    const s = this.after(node);
+    this.ask(node, s, this.put4(s, CAPTURE_NODE, node.id, pointer, on));
+  }
+
+  /** @param {Handle} node @param {0 | 1} axis @param {number} offset */
+  scroll(node, axis, offset) {
+    const s = this.after(node);
+    this.ask(node, s, this.put4(s, SCROLL_NODE, node.id, axis, s.num(offset)));
+  }
+
+  /** @param {Handle} node @param {number} start @param {number} end @param {number} back */
+  select(node, start, end, back) {
+    const s = this.after(node);
+    this.ask(node, s, this.put5(s, SELECT_NODE, node.id, start, end, back));
+  }
+
+  /** The focused node of the view, or null. @returns {Handle | null} */
+  focused() {
+    if (typeof this.active === 'number') this.active = this.nodeOf(this.active);
+    // One gone from the view has lost it.
+    if (this.active !== null && hostOf(this.active) !== this) this.active = null;
+    return this.active;
+  }
+
+  /** The node of an id in the view, or null. @param {number} id */
+  nodeOf(id) {
+    return id < 0 ? null : (find(this.container, id) ?? find(this.portal, id));
+  }
+
+  /** What the main thread tells of nodes, before the events that made it look: four words each, a listener, the id of the node it is on or of one around it, what it says, and the values. @param {any[]} data */
+  boxes(data) {
+    for (let i = 1; i + 3 < data.length; i += 4) {
+      let node = this.on[data[i]] ?? null;
+      while (node !== null && node.id !== data[i + 1]) node = node.parent;
+      const values = data[i + 3];
+      if (node === null || !Array.isArray(values)) continue;
+      const told = (node.told ??= new Told());
+      if (data[i + 2] === BOX) told.box = values;
+      else if (data[i + 2] === CARET) told.caret = values;
+      else if (data[i + 2] === SELECTION) told.selection = values;
+      else if (data[i + 2] === SCROLL) told.scroll = values;
+      else if (data[i + 2] === PAGE) told.page = values;
+    }
+  }
+
   /** A region's viewport, as the main thread reports it. @param {any[]} data */
   region(data) {
     const region = this.regions.get(data[1]);
@@ -1434,6 +1923,9 @@ export class Remote {
     this.input = true;
     /** @type {any} */
     let failure = null;
+    /** The pointer whose press ended, its capture with it once the handlers have run, and that dispatch. */
+    let ended = -1;
+    let ending = -1;
     $batch(this.root, () => {
       for (let r = 0, i = 2; r < count; r++, i += RECORD) {
         this.acked = data[i];
@@ -1444,20 +1936,43 @@ export class Remote {
           this.dispatch = dispatch;
           this.event = null;
         }
+        if (ended >= 0 && (dispatch === 0 || dispatch !== ending)) {
+          this.captures.delete(ended);
+          ended = -1;
+        }
         const id = data[i + 1];
         const handler = this.handlers[id];
         if (handler == null || this.gens[id] !== data[i + 2]) continue;
         let event = dispatch === 0 ? null : this.event;
         // A handler stopped its propagation.
         if (event !== null && stopped.has(event)) continue;
-        const input = new Input(this.types[id], flags, data[i + 4], data[i + 5], data[i + 6], data[i + 7], data[i + 8], data[i + 9], data[i + 10]);
+        const input = new Input(this.types[id], flags, data[i + 4], data[i + 5], data[i + 6], data[i + 7], data[i + 8], data[i + 9], data[i + 10], data[i + 11], data[i + 12], data[i + 13]);
+        const node = this.on[id] ?? null;
+        input.currentTarget = node;
+        input.at = data[i + 14];
+        input.other = data[i + 15];
         if (event !== null) {
           // The value stays with one that hears nothing of it (a closed shadow root's field, from the document).
           if (input.value === null) input.value = event.value;
+          // The node it is on stays the one found.
+          if (input.at === event.at) input.found = event.found;
           Object.assign(event, input);
         } else {
           event = input;
           if (dispatch !== 0) this.event = input;
+        }
+        // What the node it is on holds, for a handler that reads it there.
+        if (input.value !== null || input.checked) {
+          const on = node !== null && node.id === input.at ? node : event.target;
+          if (on instanceof Handle) {
+            const told = (on.told ??= new Told());
+            if (input.value !== null) told.value = input.value;
+            told.checked = input.checked;
+          }
+        }
+        if (input.type === 'pointerup' || input.type === 'pointercancel') {
+          ended = input.pointerId;
+          ending = dispatch;
         }
         try {
           handler(event);
@@ -1466,6 +1981,7 @@ export class Remote {
         }
       }
     });
+    if (ended >= 0) this.captures.delete(ended);
     this.flush();
     if (failure !== null) throw failure.error;
   }
@@ -1517,6 +2033,14 @@ export class Remote {
   }
 }
 
+/** A node's flags with one that a prop sets: how it takes the focus. @param {number} flags @param {string} name @param {any} value */
+function marked(flags, name, value) {
+  if (name === 'disabled') return value === true || value === '' ? flags | DISABLED : flags & ~DISABLED;
+  if (name !== 'tabIndex') return flags;
+  const at = value == null ? NaN : Number(value);
+  return (flags & ~(TABBED | OUT)) | (at === at ? TABBED | (at < 0 ? OUT : 0) : 0);
+}
+
 /** Unlinks a handle from its parent. @param {Handle} child */
 function unlink(child) {
   const parent = /** @type {Handle} */ (child.parent);
@@ -1543,7 +2067,7 @@ function copy(o, i, from, to) {
   for (let w = 0; w < size; w++) d[n + w] = o[i + w];
   if (op === TEXT || op === CONTENT) d[n + 2] = to.strs.push(from.strs[o[i + 2]]) - 1;
   else if (op === SET_STR) d[n + 3] = to.strs.push(from.strs[o[i + 3]]) - 1;
-  else if (op === SET_NUM) d[n + 3] = to.num(from.nums[o[i + 3]]);
+  else if (op === SET_NUM || op === SCROLL_NODE) d[n + 3] = to.num(from.nums[o[i + 3]]);
   else if (op === BUILD || op === CLONE_WITH) {
     const k = o[i + 3];
     d[n + 3] = to.side.length;

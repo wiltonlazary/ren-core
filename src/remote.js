@@ -41,6 +41,7 @@ import { subscribe, NOTHING, PROTOCOL, mismatch } from './port.js';
 import { plan, skeleton } from './core.js';
 import { Mailbox, SIZE as BOX } from './mailbox.js';
 import { reveal } from './reveal.js';
+import { $focus } from './focus.js';
 
 /** @typedef {import('./port.js').Port} Port */
 /** @typedef {import('./core.js').Host} Host */
@@ -72,6 +73,14 @@ const CLONE_WITH = 22;
 const VIEW = 23;
 const UNVIEW = 24;
 const REVEAL_NODE = 25;
+const FOCUS_NODE = 26;
+const CAPTURE_NODE = 27;
+const SCROLL_NODE = 28;
+const SELECT_NODE = 29;
+/** A focus ask's modes (worker.js). */
+const LAST = 2;
+const BLUR = 3;
+const STILL = 4;
 
 const BATCH = 1;
 const SYNCED = 2;
@@ -89,6 +98,14 @@ const PROPS = 7;
 const MAILBOX = 8;
 const VIEWPORT = 9;
 const REGION = 10;
+const BOXES = 11;
+const FOCUS = 12;
+/** What a BOXES entry says of its node. */
+const BOX_OF = 0;
+const CARET = 1;
+const SELECTION = 2;
+const SCROLL = 3;
+const PAGE = 4;
 /** Frames polled for an answer in the mailbox after forwarding input. */
 const POLLS = 3;
 /** A record's flags word: six flag bits, a wheel's deltaMode in two, a focus's focusVisible in one, and above them the dispatch number, below 2**30 (it wraps). */
@@ -96,7 +113,7 @@ const DISPATCHES = 2 ** 21 - 1;
 /** The flag bits two wheels share to add up: the modifier keys and the deltaMode. */
 const WHEELS = 15 | (3 << 6);
 /** The words of one event record. */
-const RECORD = 11;
+const RECORD = 16;
 
 const HEADER = 4;
 const URGENT = 1;
@@ -115,6 +132,13 @@ const SUPERSEDED = /** @type {Record<string, number>} */ ({
   resize: 1,
   wheel: 2,
 });
+
+/** Events whose handlers may read their node's box: the worker is told it with each. */
+const PLACED = new Set(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerenter', 'pointerleave', 'pointerover', 'pointerout', 'mousedown', 'mousemove', 'mouseup', 'mouseenter', 'mouseleave', 'mouseover', 'mouseout', 'press', 'click', 'dblclick', 'contextmenu', 'wheel', 'scroll', 'resize', 'move', 'dragstart', 'drag', 'dragenter', 'dragover', 'dragleave', 'dragend', 'drop', 'touchstart', 'touchmove', 'touchend', 'touchcancel']);
+/** Events an Edit's selection may be read in. */
+const EDITED = new Set(['change', 'input', 'key', 'keydown', 'keyup', 'pointerup', 'press', 'focus', 'focusin', 'select']);
+/** What pointed, by its number on the wire. */
+const POINTERS = /** @type {Record<string, number>} */ ({ mouse: 1, pen: 2, touch: 3 });
 
 const now = () => performance.now();
 
@@ -210,6 +234,8 @@ export class Connection {
     this.value = -1;
     /** Listener removals by listener id. @type {((() => void) | null)[]} */
     this.removers = [];
+    /** Their generations. @type {number[]} */
+    this.gens = [];
     /** The sequence number of the last edit sent for a node id. @type {number[]} */
     this.edits = [];
     /** Superseding kind by listener id (0: none). @type {number[]} */
@@ -256,8 +282,25 @@ export class Connection {
     /** @type {ArrayBuffer[]} */
     this.transfer = [];
     this.hint = { lines: 0 };
-    /** The message's asks for a node in sight, in pairs: its scroller, the node (`reveal`), answered once it is presented. @type {any[]} */
-    this.reveals = [];
+    /** The message's asks of nodes, five words each: the opcode, the node, its operands. Answered in order once it is presented. @type {any[]} */
+    this.asks = [];
+    /** The focus asks answered, and the id of the focused node last told (-1: none). */
+    this.asked = 0;
+    this.active = -1;
+    /** Real nodes' ids, found as they are asked for; the nearest held around one that is not. @type {WeakMap<any, number>} */
+    this.ids = new WeakMap();
+    /** @type {WeakMap<any, any>} */
+    this.near = new WeakMap();
+    /** By listener id: the event's name and its node's id. @type {string[]} */
+    this.heard = [];
+    /** @type {number[]} */
+    this.owners = [];
+    /** The nodes heard scrolling, with their listener: what is resized in one tells how far it scrolls. @type {Map<any, number>} */
+    this.scrollers = new Map();
+    /** What the next events' handlers read of their nodes. @type {any[]} */
+    this.boxes = [BOXES];
+    /** The presses heard and not yet ended, by pointer: the ids of the nodes that heard one, and where the pointer was last. @type {Map<number, { ids: Set<number>, x: number, y: number, type: string, at: any }>} */
+    this.pressed = new Map();
     this.info = new Applied();
     this.totals = new Totals();
     /** @type {Map<number, () => void>} */
@@ -286,6 +329,16 @@ export class Connection {
       }
     };
     this.send = () => this.flushEvents();
+    // Looked at once the focus has settled: between a focusout and its focusin nothing has it.
+    let looking = false;
+    this.moved = () => {
+      if (looking) return;
+      looking = true;
+      queueMicrotask(() => {
+        looking = false;
+        this.look();
+      });
+    };
     this.stop = subscribe(
       port,
       data => this.receive(data),
@@ -320,6 +373,13 @@ export class Connection {
     this.regions = new Map();
     port.postMessage([ROOT, options.id ?? null, storage === null ? null : storage.entries(), options.props, this.view, PROTOCOL, host.viewportOf !== undefined], NOTHING);
     this.rooted = true;
+    // The focus moves with no event the worker hears too: its nodes' `activeElement` follows it.
+    if (typeof container?.getRootNode === 'function')
+      for (const at of new Set(this.nodes))
+        for (const name of ['focusin', 'focusout']) {
+          const remove = host.listen(at, name, this.moved);
+          this.detach.unshift(() => (remove != null ? remove() : host.unlisten?.(at, name)));
+        }
     if (this.box !== null) port.postMessage([MAILBOX, this.box.buffer], NOTHING);
   }
 
@@ -536,14 +596,12 @@ export class Connection {
       }
       presented = now() - middle;
     }
-    const reveals = this.reveals;
-    if (reveals.length > 0) {
+    if (this.asks.length > 0) {
       try {
-        if (failure === null) for (let i = 0; i < reveals.length; i += 2) reveal(reveals[i], reveals[i + 1]);
+        this.answer(failure === null, acked);
       } catch (error) {
-        failure = { error };
+        if (failure === null) failure = { error };
       }
-      reveals.length = 0;
       presented = now() - middle;
     }
     const applied = middle - start;
@@ -701,7 +759,11 @@ export class Connection {
           const name = names[ops[i + 4]];
           this.kinds[listener] = SUPERSEDED[name] ?? 0;
           const node = nodes[id];
+          this.heard[listener] = name;
+          this.owners[listener] = id;
+          if (name === 'scroll') this.scrollers.set(node, listener);
           // A delegated handler stays on its node; dropping it takes unlisten.
+          this.gens[listener] = ops[i + 3];
           this.removers[listener] = host.listen(node, name, this.forwarder(listener, ops[i + 3], id, name === 'change' || name === 'input')) ?? (() => host.unlisten?.(node, name));
           i += 5;
           break;
@@ -709,6 +771,11 @@ export class Connection {
         case UNLISTEN: {
           const listener = ops[i + 1];
           const remove = this.removers[listener];
+          if (this.heard[listener] === 'scroll') {
+            const node = nodes[this.owners[listener]];
+            if (this.scrollers.get(node) === listener) this.scrollers.delete(node);
+          }
+          this.owners[listener] = -1;
           if (remove != null) {
             this.removers[listener] = null;
             remove();
@@ -766,14 +833,184 @@ export class Connection {
           break;
         }
         case REVEAL_NODE:
-          this.reveals.push(nodes[ops[i + 1]], nodes[ops[i + 2]]);
+          this.asks.push(op, nodes[ops[i + 1]], nodes[ops[i + 2]], 0, 0);
           i += 3;
+          break;
+        case FOCUS_NODE:
+          this.asks.push(op, nodes[ops[i + 1]], ops[i + 2], 0, 0);
+          i += 3;
+          break;
+        case CAPTURE_NODE:
+          this.asks.push(op, nodes[ops[i + 1]], ops[i + 2], ops[i + 3], 0);
+          i += 4;
+          break;
+        case SCROLL_NODE:
+          this.asks.push(op, nodes[ops[i + 1]], ops[i + 2], nums[ops[i + 3]], 0);
+          i += 4;
+          break;
+        case SELECT_NODE:
+          // The user edited it since the worker saw it: the caret is theirs.
+          if (!(edits[ops[i + 1]] > acked)) this.asks.push(op, nodes[ops[i + 1]], ops[i + 2], ops[i + 3], ops[i + 4]);
+          i += 5;
           break;
         default:
           throw new Error(`REN remote: unknown operation ${op} at word ${i}`);
       }
     }
     return records;
+  }
+
+  // -------------------------------------------------------------------------
+  // Asks
+
+  /**
+   * Answers a message's asks of nodes, in order. One of a node gone, or that
+   * cannot do it, is let go.
+   * @param {boolean} applied whether the message applied whole
+   * @param {number} acked
+   */
+  answer(applied, acked) {
+    const asks = this.asks;
+    /** @type {{ error: any } | null} */
+    let failure = null;
+    let focused = 0;
+    for (let i = 0; i < asks.length; i += 5) {
+      const op = asks[i];
+      const node = asks[i + 1];
+      if (op === FOCUS_NODE) focused++;
+      if (!applied || node == null) continue;
+      try {
+        if (op === REVEAL_NODE) reveal(node, asks[i + 2]);
+        else if (op === FOCUS_NODE) this.focus(node, asks[i + 2]);
+        else if (op === CAPTURE_NODE) this.capture(node, asks[i + 2], asks[i + 3] === 1);
+        else if (op === SCROLL_NODE) node[asks[i + 2] === 1 ? 'scrollTop' : 'scrollLeft'] = asks[i + 3];
+        else if (op === SELECT_NODE) node.setSelectionRange?.(asks[i + 2], asks[i + 3], asks[i + 4] === 1 ? 'backward' : 'forward');
+      } catch (error) {
+        if (failure === null) failure = { error };
+      }
+    }
+    asks.length = 0;
+    if (focused > 0) {
+      this.asked += focused;
+      this.look(true);
+    }
+    void acked;
+    if (failure !== null) throw failure.error;
+  }
+
+  /** @param {any} node @param {number} mode */
+  focus(node, mode) {
+    const what = mode & 3;
+    const options = (mode & STILL) !== 0 ? { preventScroll: true } : undefined;
+    if (what === BLUR) node.blur?.();
+    else if (what === 0) node.focus?.(options);
+    else $focus(node, what === LAST, options);
+  }
+
+  /**
+   * Keeps a pointer on a node, or lets it go. A press that ended before the
+   * ask came (its release heard elsewhere) ends for the worker too: the
+   * nodes that heard it hear `pointercancel`.
+   * @param {any} node @param {number} pointer @param {boolean} on
+   */
+  capture(node, pointer, on) {
+    try {
+      if (on) node.setPointerCapture?.(pointer);
+      else node.releasePointerCapture?.(pointer);
+    } catch {
+      // The pointer is gone: nothing to keep.
+    }
+    if (!on || typeof node.hasPointerCapture !== 'function' || node.hasPointerCapture(pointer)) return;
+    const press = this.pressed.get(pointer);
+    if (press === undefined) return;
+    this.pressed.delete(pointer);
+    const event = { type: 'pointercancel', pointerId: pointer, pointerType: press.type, x: press.x, y: press.y, target: node };
+    // From the node up, as it bubbles.
+    for (let n = node; n != null; n = parentOf(n))
+      for (let l = 0; l < this.heard.length; l++) if (this.heard[l] === 'pointercancel' && this.owners[l] >= 0 && this.nodes[this.owners[l]] === n && press.ids.has(this.owners[l])) this.forward(l, this.gens[l], this.owners[l], false, event);
+  }
+
+  /** Tells the worker which of its nodes has the focus, when it is another than it knows, or `always` (it asked). @param {boolean} [always] */
+  look(always = false) {
+    if (this.closed) return;
+    const top = this.nodes[0];
+    const surface = typeof top?.getRootNode === 'function' ? top.getRootNode() : null;
+    const node = surface?.activeElement ?? null;
+    const id = node === null ? -1 : this.idOf(node, true);
+    if (id === this.active && !always) return;
+    this.active = id;
+    this.port.postMessage([FOCUS, id, this.asked], NOTHING);
+  }
+
+  /**
+   * The id of a real node, or of the nearest the worker holds around it; -1
+   * for none in the view (and, `within`, for the container and the portal
+   * layer themselves: a page around has them too).
+   * @param {any} node @param {boolean} [within]
+   */
+  idOf(node, within = false) {
+    if (node === null || typeof node !== 'object') return -1;
+    const { nodes, ids, near } = this;
+    /** The nodes up from it that are not known. @type {any[]} */
+    const path = [];
+    let id = -1;
+    for (let n = node; n != null; n = parentOf(n)) {
+      const held = near.get(n) ?? n;
+      const known = ids.get(held);
+      if (known !== undefined && nodes[known] === held) {
+        id = known;
+        break;
+      }
+      path.push(n);
+    }
+    if (path.length > 0) {
+      let k = path.length;
+      for (let i = 0; i < nodes.length; i++) {
+        const at = nodes[i] == null ? -1 : path.indexOf(nodes[i]);
+        if (at >= 0 && at < k) {
+          k = at;
+          id = i;
+        }
+      }
+      const held = id < 0 ? undefined : nodes[id];
+      if (held !== undefined) {
+        ids.set(held, id);
+        for (let i = 0; i < k; i++) near.set(path[i], held);
+      }
+    }
+    return within && id < 2 ? -1 : id;
+  }
+
+  /**
+   * What the handlers of an event read of its node there: its box, how far
+   * it scrolls, and in an Edit the selection and the caret's row.
+   * @param {number} listener @param {number} id @param {any} source
+   */
+  tell(listener, id, source) {
+    const node = this.nodes[id];
+    if (node == null) return;
+    const name = this.heard[listener];
+    const boxes = this.boxes;
+    if (PLACED.has(name)) {
+      place(boxes, listener, id, node);
+      if (name === 'scroll' || name === 'resize') scrolls(boxes, listener, id, node);
+      // What it scrolls changed size: what scrolls it says how far it goes now.
+      if (name === 'resize' && this.scrollers.size > 0)
+        for (let n = parentOf(node); n != null; n = parentOf(n)) {
+          const l = this.scrollers.get(n);
+          if (l === undefined) continue;
+          scrolls(boxes, l, this.owners[l], n);
+          break;
+        }
+    }
+    if (EDITED.has(name) && typeof node.selectionStart === 'number') {
+      boxes.push(listener, id, SELECTION, [node.selectionStart, node.selectionEnd, node.selectionDirection === 'backward' ? 1 : 0]);
+      const key = source?.key;
+      if ((key === 'ArrowUp' || key === 'ArrowDown') && typeof node.caretRow === 'function') {
+        const { row, rows } = node.caretRow();
+        boxes.push(listener, id, CARET, [row, rows]);
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -808,6 +1045,8 @@ export class Connection {
     const kind = this.kinds[listener];
     // A resize carries the new border box's width and height where a pointer carries x and y.
     const size = source != null && source.type === 'resize';
+    this.tell(listener, id, source);
+    this.track(id, source);
     const flags = flagsOf(source) | (dispatch << 9);
     const button = source != null && typeof source.button === 'number' ? source.button : -1;
     if (this.group < 0 || dispatch === 0 || dispatch !== this.groupDispatch) {
@@ -830,6 +1069,11 @@ export class Connection {
       num(source, 'deltaY'),
       value,
       source != null && typeof source.key === 'string' ? source.key : null,
+      source != null && typeof source.code === 'string' ? source.code : null,
+      this.moreOf(id, source),
+      source != null && typeof source.pointerId === 'number' && source.pointerId >= 0 ? source.pointerId : 1,
+      source == null || source.target == null || source.target === this.nodes[id] ? id : this.idOf(source.target),
+      source != null && source.relatedTarget != null ? this.idOf(source.relatedTarget, true) : -1,
     );
     out[1]++;
     this.totals.events++;
@@ -873,8 +1117,7 @@ export class Connection {
           out[i + 7] = out[j + 7];
           out[i + 8] = out[j + 8];
         }
-        out[i + 9] = out[j + 9];
-        out[i + 10] = out[j + 10];
+        for (let k = 9; k < RECORD; k++) out[i + k] = out[j + k];
       }
       out.length = start;
       const records = length / RECORD;
@@ -886,6 +1129,37 @@ export class Connection {
     this.previous = start;
     this.previousKind = kind;
     this.previousGoes = this.groupGoes;
+  }
+
+  /** Follows a press from the nodes that heard it to its end. @param {number} id @param {any} source */
+  track(id, source) {
+    const type = source?.type;
+    if (type !== 'pointerdown' && type !== 'pointermove' && type !== 'pointerup' && type !== 'pointercancel') return;
+    const pointer = source.pointerId ?? 1;
+    const press = this.pressed.get(pointer);
+    if (type === 'pointerdown') {
+      if (press === undefined || press.at !== source) this.pressed.set(pointer, { ids: new Set([id]), x: num(source, 'x'), y: num(source, 'y'), type: source.pointerType ?? 'mouse', at: source });
+      else press.ids.add(id);
+    } else if (press !== undefined) {
+      if (type === 'pointermove') {
+        press.x = num(source, 'x');
+        press.y = num(source, 'y');
+      } else this.pressed.delete(pointer);
+    }
+  }
+
+  /** An event's `more` word (worker.js). @param {number} id @param {any} source */
+  moreOf(id, source) {
+    if (source == null) return 0;
+    let more = POINTERS[source.pointerType] ?? 0;
+    if (source.isPrimary === true) more |= 4;
+    if (source.isComposing === true || source.keyCode === 229) more |= 8;
+    if (source.repeat === true) more |= 16;
+    if (source.defaultPrevented === true) more |= 32;
+    // The way a row runs matters to the arrows along it.
+    if ((source.key === 'ArrowLeft' || source.key === 'ArrowRight') && this.host.rtl !== undefined && this.nodes[id] != null) more |= this.host.rtl(this.nodes[id]) ? 192 : 64;
+    if (typeof source.buttons === 'number') more |= source.buttons << 8;
+    return more;
   }
 
   /**
@@ -915,6 +1189,11 @@ export class Connection {
     this.previous = -1;
     if (out[1] > 0) {
       this.posted = this.groupDispatch;
+      if (this.boxes.length > 1) {
+        this.port.postMessage(this.boxes, NOTHING);
+        this.boxes.length = 1;
+      }
+      this.look();
       this.port.postMessage(out, NOTHING);
       out.length = 2;
       out[1] = 0;
@@ -991,7 +1270,25 @@ const EMPTY = new Float64Array(0);
 /** @type {readonly any[]} */
 const NONE = [];
 /** Words per record, by opcode (the table of worker.js). */
-const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3]);
+const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3, 3, 4, 4, 5]);
+
+/** A node's parent on every renderer: a DOM node's (a shadow root's host too), a canvas item's. @param {any} node */
+const parentOf = node => node.parentNode ?? node.host ?? node.parent ?? null;
+
+/** Tells a node's border box, and in a panel of a scene where that shows on the page. @param {any[]} boxes @param {number} listener @param {number} id @param {any} node */
+function place(boxes, listener, id, node) {
+  if (typeof node.getBoundingClientRect !== 'function') return;
+  const b = node.getBoundingClientRect();
+  const box = [b.x ?? b.left ?? 0, b.y ?? b.top ?? 0, b.width ?? 0, b.height ?? 0];
+  boxes.push(listener, id, BOX_OF, box);
+  const surface = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+  if (surface?.panel === true && typeof surface.screen === 'function') boxes.push(listener, id, PAGE, [...surface.screen(null, box[0], box[1], box[0] + box[2], box[1] + box[3])]);
+}
+
+/** Tells how far a node is scrolled, and how far it can go. @param {any[]} boxes @param {number} listener @param {number} id @param {any} node */
+function scrolls(boxes, listener, id, node) {
+  if (typeof node.scrollHeight === 'number') boxes.push(listener, id, SCROLL, [node.scrollLeft ?? 0, node.scrollTop ?? 0, node.clientWidth ?? 0, node.clientHeight ?? 0, node.scrollWidth ?? 0, node.scrollHeight]);
+}
 
 /**
  * Whether a message's counts fit its buffers and its tables are tables, so

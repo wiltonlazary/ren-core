@@ -1,0 +1,361 @@
+// What a worker's nodes (Handles) and events (Inputs) tell and ask: boxes,
+// scroll, focus, pointer capture and selection, held on the main thread by
+// an in-memory host whose nodes have them.
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { $focus, $moves, Show, View, Action, Edit } from 'ren-core';
+import { $signal, $read, $write, $batch, $dispose, $root } from 'rrx-core';
+import { serve } from 'ren-core/worker';
+import { connect } from 'ren-core/remote';
+import { Tree, find } from './fixtures/tree.js';
+
+/** The tags of the host that take the focus. */
+const FOCUSED = new Set(['Action', 'Edit']);
+
+/** A Tree whose nodes have what a renderer's do: a box (`node.box`), a scroll, the focus and pointers down. */
+function Live() {
+  const H = Tree();
+  /** @type {any} */
+  const surface = { activeElement: null };
+  /** Pointers down, and what each is captured by. @type {Map<number, any>} */
+  const down = new Map();
+  /** @type {any[][]} */
+  const log = [];
+  /** @param {any} n */
+  const live = n => {
+    n.box = [0, 0, 0, 0];
+    n.getRootNode = () => surface;
+    n.getBoundingClientRect = () => ({ x: n.box[0], y: n.box[1], width: n.box[2], height: n.box[3] });
+    n.focus = (/** @type {any} */ options) => {
+      log.push(['focus', n.tag, options?.preventScroll === true]);
+      if (!FOCUSED.has(n.tag) || n.props.disabled === true) return;
+      surface.activeElement = n;
+    };
+    n.blur = () => void (surface.activeElement === n && (surface.activeElement = null));
+    const reach = (/** @type {any} */ at) => at.children.flatMap((/** @type {any} */ c) => [...(FOCUSED.has(c.tag) ? [c] : []), ...reach(c)]);
+    n.focusFirst = () => reach(n)[0]?.focus() === undefined && reach(n).length > 0;
+    n.focusLast = () => reach(n).at(-1)?.focus() === undefined && reach(n).length > 0;
+    n.setPointerCapture = (/** @type {number} */ id) => {
+      if (!down.has(id)) throw new Error('no such pointer');
+      down.set(id, n);
+    };
+    n.releasePointerCapture = (/** @type {number} */ id) => void down.set(id, null);
+    n.hasPointerCapture = (/** @type {number} */ id) => down.get(id) === n;
+    return n;
+  };
+  const make = H.element;
+  H.element = (tag, props, parent) => live(make(tag, props, parent));
+  live(H.layer());
+  /** Sends an event to `node` and up from it, as a renderer does. @param {any} node @param {string} name @param {Record<string, any>} [event] */
+  const send = (node, name, event = {}) => {
+    const e = { type: name, target: node, ...event };
+    for (let n = node; n !== null; n = n.parent) n.on[name]?.(e);
+  };
+  return { H, surface, down, log, send };
+}
+
+/** A view served to a Live host. @param {import('node:test').TestContext} t @param {(W: any) => any} view */
+async function served(t, view) {
+  const live = Live();
+  const box = live.H.element('box', null, null);
+  const W = $root('worker');
+  const { port1, port2 } = new MessageChannel();
+  const connection = connect(port2, live.H, box, { schedule: 'now' });
+  const session = serve(() => view(W), { port: port1, root: W });
+  t.after(() => {
+    session.close();
+    connection.close();
+    port1.close();
+    port2.close();
+    $dispose(W);
+  });
+  await connection.idle();
+  /** The real node of a tag. @param {string} tag */
+  const real = tag => /** @type {any} */ (find(box, tag)[0]);
+  return { ...live, W, box, real, connection, idle: () => connection.idle() };
+}
+
+describe('a worker\'s nodes', () => {
+  it('have the box their event is heard with, and the event its nodes', async t => {
+    /** @type {any[]} */
+    const seen = [];
+    /** @type {any} */
+    let inner = null;
+    /** @type {any} */
+    let outer = null;
+    const read = (/** @type {any} */ e) => {
+      const b = e.currentTarget.getBoundingClientRect();
+      seen.push([e.currentTarget === outer ? 'outer' : 'inner', e.target === inner, b.left, b.top, b.right, b.bottom, e.clientX, e.clientY, e.pointerType, e.pointerId, e.buttons, e.isPrimary]);
+    };
+    const s = await served(t, () => (
+      <outer ref={(/** @type {any} */ n) => (outer = n)} onPointerDown={read}>
+        <inner ref={(/** @type {any} */ n) => (inner = n)} onPointerDown={read} />
+      </outer>
+    ));
+    assert.equal(inner.getBoundingClientRect().width, 0, 'not told yet');
+    s.real('outer').box = [10, 20, 300, 200];
+    s.real('inner').box = [30, 40, 100, 50];
+    s.send(s.real('inner'), 'pointerdown', { x: 55, y: 60, button: 0, buttons: 1, pointerId: 7, pointerType: 'touch', isPrimary: true });
+    await s.idle();
+    assert.deepEqual(seen, [
+      ['inner', true, 30, 40, 130, 90, 55, 60, 'touch', 7, 1, true],
+      ['outer', true, 10, 20, 310, 220, 55, 60, 'touch', 7, 1, true],
+    ]);
+  });
+
+  it('are the target of an event on them, or the nearest the view holds, and hold the value it tells', async t => {
+    /** @type {any[]} */
+    const seen = [];
+    /** @type {any} */
+    let field = null;
+    const s = await served(t, () => (
+      <form onChange={(/** @type {any} */ e) => seen.push(e.target === field, e.target.value, e.target === e.currentTarget)}>
+        <Edit ref={(/** @type {any} */ n) => (field = n)} />
+      </form>
+    ));
+    const real = s.real('Edit');
+    real.value = 'typed';
+    s.send(real, 'change', { value: 'typed' });
+    // A node the worker knows nothing of, inside the field (a host's own).
+    const own = s.H.element('own', null, null);
+    s.H.insert(real, own, null);
+    s.send(own, 'change', { value: 'again' });
+    await s.idle();
+    assert.deepEqual(seen, [true, 'typed', false, true, 'again', false]);
+    assert.equal(field.value, 'again');
+  });
+
+  it('tell the key: its code, a repeat, a word being composed, a default prevented and the way of the row', async t => {
+    /** @type {any[]} */
+    const seen = [];
+    const s = await served(t, () => <row onKey={(/** @type {any} */ e) => seen.push([e.key, e.code, e.repeat, e.isComposing, e.defaultPrevented, e.rtl])} />);
+    s.H.rtl = () => true;
+    s.send(s.real('row'), 'key', { key: 'ArrowLeft', code: 'ArrowLeft', repeat: true });
+    s.send(s.real('row'), 'key', { key: 'a', code: 'KeyA', isComposing: true, defaultPrevented: true });
+    await s.idle();
+    assert.deepEqual(seen, [
+      ['ArrowLeft', 'ArrowLeft', true, false, false, true],
+      ['a', 'KeyA', false, true, true, undefined],
+    ]);
+  });
+
+  it('take the focus and give it, known at once and as the main thread answers', async t => {
+    /** @type {Record<string, any>} */
+    const refs = {};
+    const ref = (/** @type {string} */ k) => (/** @type {any} */ n) => (refs[k] = n);
+    const s = await served(t, () => (
+      <View ref={ref('view')}>
+        <Action ref={ref('first')} />
+        <View ref={ref('empty')} />
+        <Action ref={ref('off')} disabled />
+        <View ref={ref('region')} tabIndex={-1}><Edit ref={ref('last')} /></View>
+      </View>
+    ));
+    const active = () => refs.view.getRootNode().activeElement;
+    assert.equal(active(), null);
+    refs.first.focus({ preventScroll: true });
+    assert.equal(active(), refs.first, 'at once');
+    await s.idle();
+    assert.equal(s.surface.activeElement, s.real('Action'));
+    assert.deepEqual(s.log.at(-1), ['focus', 'Action', true]);
+    refs.empty.focus();
+    refs.off.focus();
+    assert.equal(active(), refs.first, 'neither takes it');
+    refs.first.blur();
+    assert.equal(active(), null);
+    await s.idle();
+    assert.equal(s.surface.activeElement, null);
+    assert.equal($focus(refs.view), true);
+    assert.equal(active(), refs.first);
+    assert.equal($focus(refs.view, true), true);
+    assert.equal(active(), refs.last, 'its last');
+    assert.equal($focus(refs.empty), false, 'none inside');
+    await s.idle();
+    assert.equal(s.surface.activeElement?.tag, 'Edit');
+    assert.equal(active(), refs.last);
+    // One the view takes for a focusable, which the renderer refuses.
+    refs.region.focus();
+    assert.equal(active(), refs.region);
+    await s.idle();
+    // The answer crosses back by the next round.
+    await s.idle();
+    assert.equal(active(), refs.last, 'as it is there');
+  });
+
+  it('tell the focus the user moved, heard or not, and none for a node gone', async t => {
+    /** @type {any} */
+    let first = null;
+    /** @type {any} */
+    let last = null;
+    /** @type {any} */
+    let shown = null;
+    const s = await served(t, W => {
+      shown = $signal(W, true);
+      return <View><Action ref={(/** @type {any} */ n) => (first = n)} /><Show when={() => $read(shown)}>{() => <Edit ref={(/** @type {any} */ n) => (last = n)} />}</Show></View>;
+    });
+    s.surface.activeElement = s.real('Edit');
+    s.box.on.focusin?.(/** @type {any} */ ({ type: 'focusin' }));
+    await s.idle();
+    assert.equal(first.getRootNode().activeElement, last);
+    $batch(s.W, () => $write(shown, false));
+    assert.equal(first.getRootNode().activeElement, null);
+  });
+
+  it('take a focus asked for before they are shown', async t => {
+    /** @type {any} */
+    let field = null;
+    /** @type {any} */
+    let shown = null;
+    const s = await served(t, W => {
+      shown = $signal(W, false);
+      return <View><Show when={() => $read(shown)}>{() => <Edit ref={(/** @type {any} */ n) => (field = n)} />}</Show></View>;
+    });
+    $batch(s.W, () => $write(shown, true));
+    field.focus();
+    await s.idle();
+    assert.equal(s.surface.activeElement, s.real('Edit'));
+  });
+
+  it('keep a pointer until its release, and hear the end of a press that ended first', async t => {
+    /** @type {string[]} */
+    const seen = [];
+    const hear = (/** @type {any} */ e) => {
+      seen.push(e.type);
+      if (e.type === 'pointerdown') e.currentTarget.setPointerCapture(e.pointerId);
+      if (e.type === 'pointermove') seen.push(String(e.currentTarget.hasPointerCapture(e.pointerId)));
+    };
+    const s = await served(t, () => <track onPointerDown={hear} onPointerMove={hear} onPointerUp={hear} onPointerCancel={hear} />);
+    const track = s.real('track');
+    s.down.set(3, null);
+    s.send(track, 'pointerdown', { pointerId: 3, x: 1, y: 1 });
+    await s.idle();
+    assert.equal(s.down.get(3), track, 'captured');
+    s.send(track, 'pointermove', { pointerId: 3, x: 500, y: 1 });
+    s.send(track, 'pointerup', { pointerId: 3, x: 500, y: 1 });
+    s.down.delete(3);
+    s.send(track, 'pointermove', { pointerId: 3, x: 1, y: 1 });
+    await s.idle();
+    assert.deepEqual(seen.splice(0), ['pointerdown', 'pointermove', 'true', 'pointerup', 'pointermove', 'false']);
+    // Released elsewhere before the ask crossed.
+    s.down.set(4, null);
+    s.send(track, 'pointerdown', { pointerId: 4, x: 1, y: 1 });
+    s.down.delete(4);
+    await s.idle();
+    await s.idle();
+    assert.deepEqual(seen.splice(0), ['pointerdown', 'pointercancel']);
+    // Released on it before the ask crossed: it heard so.
+    s.down.set(5, null);
+    s.send(track, 'pointerdown', { pointerId: 5, x: 1, y: 1 });
+    s.send(track, 'pointerup', { pointerId: 5, x: 1, y: 1 });
+    s.down.delete(5);
+    await s.idle();
+    await s.idle();
+    assert.deepEqual(seen, ['pointerdown', 'pointerup']);
+  });
+
+  it('scroll, and tell how far they are and can go, as what they scroll grows too', async t => {
+    /** @type {any} */
+    let pane = null;
+    /** @type {any[]} */
+    const seen = [];
+    const s = await served(t, () => (
+      <pane ref={(/** @type {any} */ n) => (pane = n)} onScroll={() => seen.push([pane.scrollLeft, pane.scrollTop])}>
+        <inside onResize={(/** @type {any} */ e) => seen.push([e.width, pane.scrollWidth, pane.clientWidth])} />
+      </pane>
+    ));
+    assert.equal(pane.scrollTop, 0);
+    pane.scrollTop = 60;
+    pane.scrollLeft = 5.5;
+    assert.equal(pane.scrollTop, 60, 'read back as set');
+    await s.idle();
+    const real = s.real('pane');
+    assert.deepEqual([real.scrollTop, real.scrollLeft], [60, 5.5]);
+    Object.assign(real, { scrollTop: 40, clientWidth: 100, clientHeight: 50, scrollWidth: 400, scrollHeight: 90 });
+    s.send(real, 'scroll');
+    await s.idle();
+    real.scrollWidth = 700;
+    s.send(s.real('inside'), 'resize', { width: 700, height: 90 });
+    await s.idle();
+    assert.deepEqual(seen, [[5.5, 40], [700, 700, 100]]);
+    assert.deepEqual([pane.clientHeight, pane.scrollHeight], [50, 90]);
+  });
+
+  it('follow a node by its moves, with its box', async t => {
+    /** @type {any[]} */
+    const seen = [];
+    /** @type {any} */
+    let node = null;
+    const Follow = () => {
+      const view = <item ref={(/** @type {any} */ n) => ((node = n), $moves(n, () => seen.push([node.getBoundingClientRect().left, node.getBoundingClientRect().width])))} />;
+      return view;
+    };
+    const s = await served(t, () => <Follow />);
+    s.real('item').box = [8, 0, 40, 10];
+    s.send(s.real('item'), 'move', { x: 8, y: 0 });
+    await s.idle();
+    assert.deepEqual(seen, [[8, 40]]);
+  });
+
+  it('select in a field, with the caret and its row told, and not over an edit made since', async t => {
+    /** @type {any} */
+    let field = null;
+    /** @type {any[]} */
+    const seen = [];
+    const s = await served(t, () => <Edit ref={(/** @type {any} */ n) => (field = n)} onKey={() => seen.push([field.selectionStart, field.selectionEnd, field.selectionDirection, field.caretRow()])} onChange={() => {}} />);
+    const real = s.real('Edit');
+    Object.assign(real, { value: '', selectionStart: 2, selectionEnd: 5, selectionDirection: 'backward', caretRow: () => ({ row: 1, rows: 3 }) });
+    /** @type {any[]} */
+    const asked = [];
+    real.setSelectionRange = (/** @type {any[]} */ ...a) => asked.push(a);
+    assert.equal(field.selectionStart, undefined);
+    assert.deepEqual(field.caretRow(), { row: 0, rows: 1 });
+    s.send(real, 'key', { key: 'ArrowUp' });
+    await s.idle();
+    assert.deepEqual(seen, [[2, 5, 'backward', { row: 1, rows: 3 }]]);
+    field.setSelectionRange(1, 3);
+    await s.idle();
+    assert.deepEqual(asked.splice(0), [[1, 3, 'forward']]);
+    assert.equal(field.selectionEnd, 3);
+    field.setSelectionRange(0, 0);
+    s.send(real, 'change', { value: 'more' });
+    await s.idle();
+    assert.deepEqual(asked, [], 'the caret is the user\'s');
+  });
+
+  it('say where they show on the page from a panel of a scene', async t => {
+    /** @type {any} */
+    let at = null;
+    const s = await served(t, () => <item onPress={(/** @type {any} */ e) => (at = e.currentTarget.getRootNode())} />);
+    const real = s.real('item');
+    real.box = [10, 10, 100, 50];
+    real.getRootNode = () => ({ panel: true, activeElement: null, screen: (/** @type {any} */ _c, /** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ r, /** @type {number} */ b) => [200 + x / 2, 300 + y / 2, (r - x) / 2, (b - y) / 2] });
+    s.send(real, 'press', { x: 20, y: 20 });
+    await s.idle();
+    assert.equal(at.panel, true);
+    assert.deepEqual(at.screen(null, 20, 20, 40, 30), [210, 310, 10, 5]);
+  });
+
+  it('do nothing out of a view', async t => {
+    /** @type {any} */
+    let node = null;
+    /** @type {any} */
+    let shown = null;
+    const s = await served(t, W => {
+      shown = $signal(W, true);
+      return <Show when={() => $read(shown)}>{() => <Action ref={(/** @type {any} */ n) => n !== null && (node = n)} />}</Show>;
+    });
+    $batch(s.W, () => $write(shown, false));
+    await s.idle();
+    node.focus();
+    node.blur();
+    node.setPointerCapture(1);
+    node.scrollTop = 4;
+    node.setSelectionRange(0, 1);
+    assert.equal(node.getRootNode(), null);
+    assert.equal(node.hasPointerCapture(1), false);
+    assert.equal($focus(node), false);
+    await s.idle();
+    assert.equal(s.log.length, 0);
+  });
+});

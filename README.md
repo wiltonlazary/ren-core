@@ -217,7 +217,8 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   accessor or node of a component or a tag name; a function is always the
   accessor, so a component goes in one, `of={() => Component}`),
   `Portal` (into `into` or the host's portal layer, in the order portals
-  open, one inside another after it; it closes with its owner, taking
+  open, one inside another after it; in an update that waits under a
+  `Pending` it shows with that update; it closes with its owner, taking
   every node it holds, what its regions showed after it opened too),
   `Pending` (shows its
   fallback until every pending read below it has a first value; later
@@ -326,13 +327,15 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   view rewrites a focused Edit's value, the caret goes to the end, as the
   DOM puts it; a ref sets it with `setSelectionRange(start, end,
   direction)` and reads `selectionStart`/`selectionEnd` (the DOM's own; a
-  canvas item's in ren-canv; not a worker's `Handle`), and `caretRow()`
+  canvas item's in ren-canv; a worker's `Handle`, as the last event on the
+  field told them), and `caretRow()`
   gives the drawn row its caret is in and how many rows it draws, `{ row,
   rows }` from 0, as it wraps its value (a one-line Edit's is row 0 of 1;
   the caret where a row wraps is on the next row): an editor moves to the
   line above or below, or leaves the field, from the first or last row
-  (ren-dom measures a copy of its field, a canvas item reads its rows;
-  not a worker's `Handle`). `disabled`: no
+  (ren-dom measures a copy of its field, a canvas item reads its rows; a
+  worker's `Handle` tells them in a field's `onKey`, for ArrowUp and
+  ArrowDown). `disabled`: no
   focus, no editing, dimmed by the theme (its `soft` fill and `muted`
   text). `readOnly`: focusable and selectable, not editable. `secret` (a
   one-line Edit): a password; shown as bullets (one per UTF-16 unit on
@@ -387,9 +390,11 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   it: an editable element and a `details`' first `summary` too, nothing
   disabled (a disabled fieldset's controls among them), of hidden
   visibility or in an inert region (`focusables(element)` in
-  `ren-core/host`, which ren-dom's trap cycles among); a worker's `Handle` has none (false). `ref.getRootNode().activeElement`
+  `ren-core/host`, which ren-dom's trap cycles among); a worker's `Handle`
+  asks the main thread, true when the view holds a focusable inside. `ref.getRootNode().activeElement`
   is the focused element on every renderer (the DOM's document or shadow
-  root; a canvas item's Document), for giving the focus back.
+  root; a canvas item's Document; the focused `Handle` of a worker's view),
+  for giving the focus back.
 - **In sight.** `reveal(scroller, node)` scrolls a Scroll (its ref) down or
   up as little as brings a node inside it (a ref) into sight, at once: the
   option a list's keyboard is on, a row just added. Nothing when the whole
@@ -397,7 +402,7 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   that Scroll moves, not the boxes around it nor the page (the DOM's
   `scrollIntoView` moves them all). Nothing before the two are laid out: a
   canvas lays out what a change shows by its next frame, so a list that just
-  opened asks again then. In worker mode, where a `Handle` has no box, the
+  opened asks again then. In worker mode the
   ask crosses after the changes made before it, and the main thread answers
   it once they are applied and presented.
 - **Root-wide keys.** `$keys(handler)`, called in a component (or a
@@ -772,7 +777,8 @@ reduced motion), now and on each change, and returns its stop; the
 optional `viewportOf(node)` gives the region `node` is in (an element
 being built, maybe not placed yet) a viewport of its own: an object whose
 `viewport(report)` reports the same way (the root's until it knows the
-region), or null for the root's.
+region), or null for the root's; the optional `rtl(node)` whether what
+`node` holds reads right to left (a worker's `Input.rtl`).
 `mount(host, view, container, options)` renders any host; a view that
 throws while it builds undoes the mount (its scope, the container's
 delegation, the root's place and pacing, a root it made) and rethrows, as
@@ -873,9 +879,12 @@ and one `CLONE plan first` record per instance: the main thread clones its
 per-document template and the instance's held nodes take the ids `first`,
 `first + 1`, …, which the worker's handles mirror. The typed buffers are transferred
 and come back in the acknowledgement, so steady state allocates none.
-Events travel as one flat array per task: 11 scalars per event (sequence,
+Events travel as one flat array per task: 16 scalars per event (sequence,
 listener, generation, modifier flags, a wheel's `deltaMode` and a focus's
-`focusVisible`, button, x, y, deltas, value, key).
+`focusVisible`, button, x, y, deltas, value, key, code, what pointed and the
+buttons held, the pointer, the target and the related node). What their
+handlers read of the nodes (boxes, scrolls, selections) goes right before
+them in a message of its own, and the focused node when it changed.
 No JSON, no string-keyed records and no per-operation objects cross; nothing
 waits for a reply.
 
@@ -934,16 +943,43 @@ on rrx-core's own scheduling:
 
 **Differences from direct mode.**
 
-- A `ref` receives a `Handle`, not a DOM node or scene item; it works as a
-  `Portal` `into` and for identity, but has no DOM API: no
-  `getBoundingClientRect()` (the main thread measures; a DOM element and a
-  canvas item have one in direct mode). `Portal` without
-  `into` renders into the host's layer as in direct mode.
-- Handlers receive an `Input`: `type`, `value`, `key`, `x`, `y`, `deltaX`,
+- A `ref` receives a `Handle`, not a DOM node or scene item. It works as a
+  `Portal` `into` and for identity, and it reads as a canvas item whose
+  layout comes a moment later: it tells what the main thread last told of
+  the node, and what it is asked to do crosses with the changes made before
+  it, done once they are applied and presented.
+  `getBoundingClientRect()` is the node's box as each pointer event, press,
+  scroll, resize and move heard on it found it, told before its handlers
+  run; zero before the first. What follows a box hears the node's
+  `onResize` (or `$resizes`: its first event comes once it is laid out) and
+  `$moves`. `scrollTop` and `scrollLeft` (settable), `clientWidth`,
+  `clientHeight`, `scrollWidth` and `scrollHeight` are told with a scroll
+  and a resize heard on it, or on what it scrolls when it hears its own
+  scroll; `value` and `checked` with an event on a field; a selection with
+  a key, a change, a press or a focus on it (`setSelectionRange` is let go
+  when the user has edited the field since).
+- `focus({ preventScroll })`, `blur()` and `$focus` move the focus on the
+  main thread. `getRootNode().activeElement` says so at once for a node of
+  a kind that takes the focus, and what has it once the main thread
+  answers. A browser that opens its on-screen keyboard only within the
+  user's own gesture does not for a focus asked from a worker.
+- `setPointerCapture(event.pointerId)` keeps the pointer on a node once the
+  ask reaches the main thread; a press that ended before it did, its
+  release heard elsewhere, ends with `pointercancel`.
+- An Edit's actions (`editOf`) and a root's text actions stay on the main
+  thread: a `Handle` gives none.
+- `Portal` without `into` renders into the host's layer as in direct mode.
+- Handlers receive an `Input`: `type`, `value`, `key`, `code`, `repeat`,
+  `isComposing`, `x`, `y` (`clientX`, `clientY`), `deltaX`,
   `deltaY`, `deltaMode` (a wheel's unit, as the DOM's: 0 pixels, 1 lines, 2
-  pages), `button`, the modifier keys, `checked`, `editable`, `focusVisible`
-  (a focus or focusin's), and `target` (itself, so `event.target.value` reads
-  the same). Every handler that heard the same main-thread dispatch (an
+  pages), `button`, `buttons`, `pointerId`, `pointerType`, `isPrimary`, the
+  modifier keys, `checked`, `editable`, `focusVisible`
+  (a focus or focusin's), `defaultPrevented` (by `prevent`), `rtl` (with
+  ArrowLeft and ArrowRight: whether the node it is heard on reads right to
+  left), `currentTarget`, `relatedTarget` and `target`: the `Handle` of
+  the node it is on, or the nearest one the view holds, with the event's
+  `value` and `checked`, so `event.target.value` reads the same (the event
+  itself where the view holds none). Every handler that heard the same main-thread dispatch (an
   item's, its ancestors', a root's `$keys`) receives the same `Input`, as in
   direct mode the same event: one that an inner handler kept, an outer one
   knows again. `stopPropagation()` works as in direct mode: the handlers that

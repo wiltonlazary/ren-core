@@ -71,8 +71,9 @@ export function focusables(element) {
  * Focuses the first focusable inside `node` (its last with `last`), as a
  * focus trap does when it opens: on a canvas the item's own `focusFirst()`
  * or `focusLast()`, on the DOM the first (or last) element Tab reaches
- * below it. Returns whether one took the focus; false for a worker's
- * Handle (the main thread holds the elements) or when none is inside.
+ * below it. Returns whether one took the focus; a worker's Handle asks the
+ * main thread and returns whether the view holds a focusable inside. False
+ * when none is.
  * `options` are the DOM's focus options, handed to the element's `focus`:
  * `{ preventScroll: true }` leaves every scrolling box where it is (content
  * focused while it moves in from outside its box); a canvas scrolls nothing
@@ -83,7 +84,7 @@ export function focusables(element) {
  */
 export function $focus(node, last = false, options) {
   if (node == null || typeof node !== 'object') return false;
-  if (typeof node.focusFirst === 'function') return (last ? node.focusLast() : node.focusFirst()) === true;
+  if (typeof node.focusFirst === 'function') return (last ? node.focusLast(options) : node.focusFirst(options)) === true;
   const list = focusables(node);
   if (list.length === 0) return false;
   const target = list[last ? list.length - 1 : 0];

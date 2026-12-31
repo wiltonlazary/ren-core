@@ -1,7 +1,7 @@
 // Bringing a node into sight in the scroller around it, on every renderer:
 // a DOM element and a canvas item are measured and scrolled where they are;
-// a worker's Handle has no box, so it carries the ask to the main thread,
-// which does the same there.
+// a worker's Handle carries the ask to the main thread, which lays out and
+// does the same there.
 
 /** Where a worker's Handle keeps the ask it sends to the main thread. */
 export const REVEAL = Symbol.for('ren.reveal');
