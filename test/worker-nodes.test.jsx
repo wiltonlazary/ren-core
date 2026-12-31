@@ -4,7 +4,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { $focus, $moves, $surface, Show, View, Action, Edit } from 'ren-core';
+import { $focus, offsetAt, $moves, $surface, Show, View, Action, Edit, Label } from 'ren-core';
 import { $signal, $read, $write, $batch, $dispose, $root } from 'rrx-core';
 import { serve } from 'ren-core/worker';
 import { connect } from 'ren-core/remote';
@@ -237,6 +237,92 @@ describe('a worker\'s nodes', () => {
     s.send(s.real('item'), 'key', { key: 'ArrowRight' });
     await s.idle();
     assert.deepEqual(seen, ['other', true, true, true, false]);
+  });
+
+  it('asked for the focus in a press leave it to what was pressed, in a Tab go on from it, as a handler on the main thread', async t => {
+    /** @type {any} */
+    let field = null;
+    const ask = () => field.focus();
+    const s = await served(t, () => (
+      <View>
+        <Edit ref={(/** @type {any} */ n) => (field = n)} />
+        <Action onPointerDown={ask} onKey={ask} onPress={ask} />
+      </View>
+    ));
+    /** @type {any[]} */
+    const on = [];
+    s.H.onward = (/** @type {any} */ node, /** @type {boolean} */ back) => on.push([node === s.real('Edit'), back]);
+    const action = s.real('Action');
+    const focused = async (/** @type {string} */ type, /** @type {any} */ event) => {
+      action.focus();
+      on.length = 0;
+      s.send(action, type, event);
+      await s.idle();
+      await s.idle();
+      return [s.surface.activeElement === action ? 'pressed' : 'asked', ...on.flat()];
+    };
+    assert.deepEqual(await focused('pointerdown', { pointerType: 'mouse' }), ['pressed']);
+    assert.deepEqual(await focused('pointerdown', { pointerType: 'mouse', defaultPrevented: true }), ['asked']);
+    assert.deepEqual(await focused('pointerdown', { pointerType: 'touch' }), ['asked'], 'it moves the focus as it lifts');
+    assert.deepEqual(await focused('press', {}), ['asked']);
+    assert.deepEqual(await focused('key', { key: 'Tab', shiftKey: true }), ['asked', true, true]);
+    assert.deepEqual(await focused('key', { key: 'Tab' }), ['asked', true, false]);
+    assert.deepEqual(await focused('key', { key: 'Tab', defaultPrevented: true }), ['asked']);
+    assert.deepEqual(await focused('key', { key: 'Enter' }), ['asked']);
+  });
+
+  it('know the character a press was on, at its point', async t => {
+    /** @type {any} */
+    let label = null;
+    /** @type {any[]} */
+    const seen = [];
+    const at = (/** @type {any} */ e) => seen.push([e.type, offsetAt(label, e.clientX, e.clientY), offsetAt(label, 0, 0), offsetAt(e.currentTarget, e.clientX, e.clientY)]);
+    const s = await served(t, () => <row onPress={at} onPointerDown={at} onPointerMove={at}><Label ref={(/** @type {any} */ n) => (label = n)} text="abcdef" /></row>);
+    const real = s.real('Label');
+    real.offsetAt = (/** @type {number} */ x) => (x < 60 ? Math.round(x / 10) : -1);
+    s.send(real, 'pointerdown', { x: 21, y: 5 });
+    await s.idle();
+    s.send(real, 'pointermove', { x: 42, y: 5 });
+    s.send(real, 'press', { x: 39, y: 5 });
+    await s.idle();
+    s.send(real, 'press', { x: 90, y: 5 });
+    await s.idle();
+    assert.deepEqual(seen, [['pointerdown', 2, null, null], ['pointermove', null, null, null], ['press', 4, null, null], ['press', null, null, null]]);
+  });
+
+  it("hear the presses of a Label's runs, as they come and go, before those of the Label", async t => {
+    /** @type {any[]} */
+    const seen = [];
+    const W = $root('worker');
+    const run = (/** @type {string} */ text) => ({ text, onPress: (/** @type {any} */ e) => seen.push(text, e.type, e.currentTarget === node) });
+    /** @type {any} */
+    let H = null;
+    /** @type {any} */
+    let node = null;
+    const [a, b] = ['a', 'b'].map(run);
+    const list = $signal(W, /** @type {any} */ ([a, { text: ' plain ' }, b]));
+    const on = $signal(W, true);
+    const s = await served(t, () => ((H = $surface()), <Show when={() => $read(on)}><Label ref={(/** @type {any} */ n) => (node = n)} runs={() => $read(list)} onPress={() => seen.push('label')} /></Show>), W);
+    const label = s.real('Label');
+    const press = async (/** @type {any} */ of) => {
+      seen.length = 0;
+      of.onPress?.({ type: 'press', target: label });
+      s.send(label, 'press', {});
+      await s.idle();
+      return [...seen];
+    };
+    const first = label.props.runs;
+    assert.deepEqual(first.map((/** @type {any} */ r) => [r.text, typeof r.onPress]), [['a', 'function'], [' plain ', 'undefined'], ['b', 'function']]);
+    assert.deepEqual([await press(first[0]), await press(first[1])], [['a', 'press', true, 'label'], ['label']]);
+    $write(list, [b, run('c')]);
+    await s.idle();
+    const now = label.props.runs;
+    assert.deepEqual([await press(now[0]), await press(now[1]), await press(first[0])], [['b', 'press', true, 'label'], ['c', 'press', true, 'label'], ['label']], 'one gone is heard no more, nor another in its place');
+    const listening = () => H.handlers.filter((/** @type {any} */ h) => h != null).length;
+    const before = listening();
+    $write(on, false);
+    await s.idle();
+    assert.equal(before - listening(), 3, 'the Label gone, so are the listeners of its runs');
   });
 
   it('take the focus and give it, known at once and as the main thread answers', async t => {

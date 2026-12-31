@@ -519,11 +519,12 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   `color`: `{ linear, stops }` or `{ radial: true, stops }` as `background`
   takes them, laid over the figure's bounds (a path's points' box) as a
   background over its box.
-- **A point in a Label's text.** A canvas Label ref's `offsetAt(x, y)`
-  gives the offset in its text nearest a point (a pointer event's `x`,
-  `y`); on the DOM, `document.caretPositionFromPoint(x, y)` (or
-  `caretRangeFromPoint`) does, so a component asks the ref first:
-  `ref.offsetAt?.(x, y) ?? caret(x, y)`.
+- **A point in a Label's text.** `offsetAt(node, x, y)` gives the offset in
+  a Label's text nearest a point (a pointer event's `clientX`, `clientY`),
+  null where there is none: a canvas Label's ref says it
+  (`ref.offsetAt(x, y)`), on the DOM `document.caretPositionFromPoint` (or
+  `caretRangeFromPoint`) does, and a worker's Handle knows it of the Label a
+  `press` or `pointerdown` heard was on, at its point.
 - **Label.** `lines`: at most that many wrapped lines; the text past them
   is cut and the last line ends with an ellipsis (…). `ellipsis`: one line
   that ends with … where the text does not fit its width (a Label may then
@@ -997,6 +998,7 @@ on rrx-core's own scheduling:
   (`prevent="submit"`), a list, or true for press and submit; `key:<key>`
   names one key without Ctrl, Cmd or Alt (`prevent="key:ArrowDown
   key:Space"`), so a list walked by the arrows leaves the page where it is,
+  `key:Mod+<key>` one with Ctrl or Cmd, in lower case (`key:Mod+z`),
   and `pointerdown` keeps the focus and the selection where they are (what
   takes the focus inside, an Edit or an Action, keeps its own press).
   It cancels on the main thread, synchronously, on the node and what is in

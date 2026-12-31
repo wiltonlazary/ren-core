@@ -41,6 +41,7 @@ import { subscribe, NOTHING, PROTOCOL, mismatch } from './port.js';
 import { plan, skeleton } from './core.js';
 import { Mailbox, SIZE as BOX } from './mailbox.js';
 import { reveal } from './reveal.js';
+import { offsetAt } from './caret.js';
 import { $focus } from './focus.js';
 
 /** @typedef {import('./port.js').Port} Port */
@@ -82,6 +83,9 @@ const WATCH_NODE = 30;
 const LAST = 2;
 const BLUR = 3;
 const STILL = 4;
+/** Set too on one asked for while a press or a Tab was handled, whose own move of the focus came first on the main thread. */
+const PRESSED = 8;
+const TABBING = 16;
 
 const BATCH = 1;
 const SYNCED = 2;
@@ -109,6 +113,8 @@ const SCROLL = 3;
 const PAGE = 4;
 const GONE = 5;
 const TOLD = 6;
+/** Where in its text a press was: x, y and the offset. */
+const SPOT = 7;
 /** Frames polled for an answer in the mailbox after forwarding input. */
 const POLLS = 3;
 /** A record's flags word: six flag bits, a wheel's deltaMode in two, a focus's focusVisible in one, and above them the dispatch number, below 2**30 (it wraps). */
@@ -118,6 +124,8 @@ const WHEELS = 15 | (3 << 6);
 /** The words of one event record. */
 const RECORD = 16;
 
+/** The name a run's `onPress` listens under: the Label's `runs` carry it, no element event. */
+const RUN = 'run:press';
 const HEADER = 4;
 const URGENT = 1;
 const OVERTAKE = 4;
@@ -291,6 +299,14 @@ export class Connection {
     this.asks = [];
     /** The focus asks answered, and the id of the focused node last told (-1: none). */
     this.asked = 0;
+    /** The last press and Tab forwarded: their own move of the focus stands unless they were prevented. @type {any} */
+    this.press = null;
+    /** The event whose pressed character was told. @type {any} */
+    this.spotted = null;
+    /** Whether the last press told one. */
+    this.told = false;
+    /** @type {any} */
+    this.tab = null;
     this.active = -1;
     /** Real nodes' ids, found as they are asked for; the nearest held around one that is not. @type {WeakMap<any, number>} */
     this.ids = new WeakMap();
@@ -723,7 +739,7 @@ export class Connection {
             value = side[operand];
             previous = side[operand + 1];
         }
-        host.set(nodes[id], names[name], value, previous);
+        host.set(nodes[id], names[name], names[name] === 'runs' ? this.runs(value) : value, previous);
         continue;
       }
       switch (op) {
@@ -766,12 +782,12 @@ export class Connection {
           const name = names[ops[i + 4]];
           this.kinds[listener] = SUPERSEDED[name] ?? 0;
           const node = nodes[id];
-          this.heard[listener] = name;
+          this.heard[listener] = name === RUN ? 'press' : name;
           this.owners[listener] = id;
           if (name === 'scroll') this.scrollers.set(node, listener);
           // A delegated handler stays on its node; dropping it takes unlisten.
           this.gens[listener] = ops[i + 3];
-          this.removers[listener] = host.listen(node, name, this.forwarder(listener, ops[i + 3], id, name === 'change' || name === 'input')) ?? (() => host.unlisten?.(node, name));
+          this.removers[listener] = name === RUN ? null : host.listen(node, name, this.forwarder(listener, ops[i + 3], id, name === 'change' || name === 'input')) ?? (() => host.unlisten?.(node, name));
           i += 5;
           break;
         }
@@ -917,6 +933,8 @@ export class Connection {
 
   /** Tells the worker the boxes and the scrolls it reads that are others than it was told, then what waits for them. @param {number[]} [waiting] */
   measure(waiting = []) {
+    // What waits hears first of the events its changes made (a focus moved).
+    if (waiting.length > 0 && this.out[1] > 0) this.flushEvents();
     /** @type {any[]} */
     const boxes = [BOXES];
     for (const [number, w] of this.watched) {
@@ -941,13 +959,36 @@ export class Connection {
     if (boxes.length > 1) this.port.postMessage(boxes, NOTHING);
   }
 
-  /** @param {any} node @param {number} mode */
+  /** A Label's runs, the listener of each that is pressed as its `onPress`. @param {any} runs */
+  runs(runs) {
+    if (!Array.isArray(runs)) return runs;
+    return runs.map(run => {
+      if (!Array.isArray(run?.onPress)) return run;
+      const [listener, gen] = run.onPress;
+      return {
+        ...run,
+        onPress: (/** @type {any} */ event) => {
+          if (this.owners[listener] >= 0 && this.gens[listener] === gen) this.forward(listener, gen, this.owners[listener], false, event);
+        },
+      };
+    });
+  }
+
+  /**
+   * Moves the focus as the view asked. One asked for while a press or a Tab
+   * was handled comes before their own move of it, as a handler here asks:
+   * what was pressed keeps it (a finger's press moves it as it lifts), and
+   * Tab goes on from what was asked.
+   * @param {any} node @param {number} mode
+   */
   focus(node, mode) {
     const what = mode & 3;
+    if ((mode & PRESSED) !== 0 && this.press !== null && this.press.defaultPrevented !== true && this.press.pointerType !== 'touch') return;
     const options = (mode & STILL) !== 0 ? { preventScroll: true } : undefined;
     if (what === BLUR) node.blur?.();
     else if (what === 0) node.focus?.(options);
     else $focus(node, what === LAST, options);
+    if ((mode & TABBING) !== 0 && this.tab !== null && this.tab.defaultPrevented !== true) this.host.onward?.(node, this.tab.shiftKey === true);
   }
 
   /**
@@ -1046,6 +1087,14 @@ export class Connection {
           break;
         }
     }
+    // Once a dispatch: the character pressed, for the nodes that hear it.
+    if ((name === 'press' || name === 'click' || name === 'pointerdown') && source?.target != null && source !== this.spotted) {
+      this.spotted = source;
+      const on = this.idOf(source.target);
+      const at = on < 0 ? null : offsetAt(this.nodes[on], num(source, 'x'), num(source, 'y'));
+      if (at !== null || this.told) boxes.push(listener, on, SPOT, [num(source, 'x'), num(source, 'y'), at ?? -1]);
+      this.told = at !== null;
+    }
     if (EDITED.has(name) && typeof node.selectionStart === 'number') {
       boxes.push(listener, id, SELECTION, [node.selectionStart, node.selectionEnd, node.selectionDirection === 'backward' ? 1 : 0]);
       const key = source?.key;
@@ -1090,6 +1139,8 @@ export class Connection {
     const size = source != null && source.type === 'resize';
     this.tell(listener, id, source);
     this.track(id, source);
+    if (source?.type === 'pointerdown') this.press = source;
+    else if (source?.key === 'Tab' && source.type !== 'keyup') this.tab = source;
     const flags = flagsOf(source) | (dispatch << 9);
     const button = source != null && typeof source.button === 'number' ? source.button : -1;
     if (this.group < 0 || dispatch === 0 || dispatch !== this.groupDispatch) {

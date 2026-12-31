@@ -183,6 +183,8 @@ const REGION = 10;
 const BOXES = 11;
 const FOCUS = 12;
 
+/** The name a run's `onPress` listens under: the Label's `runs` carry it, no element event. */
+const RUN = 'run:press';
 const HEADER = 4;
 const URGENT = 1;
 const MORE = 2;
@@ -208,6 +210,9 @@ const FIRST = 1;
 const LAST = 2;
 const BLUR = 3;
 const STILL = 4;
+/** Set too on one asked for while a press or a Tab was handled, whose own move of the focus came first on the main thread. */
+const PRESSED = 8;
+const TABBING = 16;
 /** What a BOXES entry says of its node. */
 const BOX = 0;
 const CARET = 1;
@@ -216,6 +221,7 @@ const SCROLL = 3;
 const PAGE = 4;
 const GONE = 5;
 const TOLD = 6;
+const SPOT = 7;
 /** The coalescing name of CONTENT. */
 const CONTENT_NAME = -1;
 
@@ -410,6 +416,12 @@ export class Handle {
   caretRow() {
     const c = this.told?.caret;
     return c == null ? { row: 0, rows: 1 } : { row: c[0], rows: c[1] };
+  }
+
+  /** The offset in its text of the last press, at that press's point; -1 at another or for another node (`offsetAt(node, x, y)`). @param {number} x @param {number} y */
+  offsetAt(x, y) {
+    const s = hostOf(this)?.spot;
+    return s != null && s[0] === this.id && s[1] === x && s[2] === y ? s[3] : -1;
   }
 
   /** Where an Edit's selection starts and ends, as the last event heard on it told them; undefined before. */
@@ -899,6 +911,10 @@ export class Remote {
     /** The nodes whose box or scroll the view reads, by the number they were asked for with; one the view let go is collected. @type {Map<number, WeakRef<Handle>>} */
     this.watching = new Map();
     this.watches = 0;
+    /** The listener made last. */
+    this.listened = -1;
+    /** The listeners of the runs of a Label, by its node and their handlers. @type {WeakMap<Handle, Map<(event: any) => void, { id: number, gen: number, remove: () => void }>>} */
+    this.pressed = new WeakMap();
     /** The boxes and scrolls asked for so far. */
     this.reads = 0;
     /** What waits for the boxes, by number. @type {Map<number, { callback: () => void, left: number, off: boolean }>} */
@@ -970,6 +986,10 @@ export class Remote {
     this.seen = 0;
     /** The last main-thread dispatch heard, and its event: every handler it reaches gets this one, as in direct mode. */
     this.dispatch = 0;
+    /** Where in a text the last press was: its node's id, x, y and the offset. @type {number[] | null} */
+    this.spot = null;
+    /** What moves the focus by itself, while it is handled: a press (PRESSED), a Tab (TABBING); 0 for none. */
+    this.moving = 0;
     /** @type {Input | null} */
     this.event = null;
     this.shelf.sink = (key, value) => {
@@ -1354,6 +1374,10 @@ export class Remote {
 
   /** @param {Handle} node @param {string} name @param {any} value @param {any} previous */
   set(node, name, value, previous) {
+    if (name === 'runs') {
+      value = this.runs(node, value);
+      previous = undefined;
+    }
     const s = this.pick();
     const lane = s === this.lo ? 1 : 0;
     if (lane === 0) {
@@ -1429,6 +1453,44 @@ export class Remote {
     }
   }
 
+  /**
+   * A Label's runs as they cross: the handler of each (its `onPress`, the
+   * same function while the run is) as the number and generation of its
+   * listener. Those of runs no longer there are let go.
+   * @param {Handle} node @param {any} value
+   */
+  runs(node, value) {
+    const held = this.pressed.get(node);
+    if (held === undefined && !(Array.isArray(value) && value.some(run => typeof run?.onPress === 'function'))) return value;
+    /** @type {Map<(event: any) => void, { id: number, gen: number, remove: () => void }>} */
+    const next = new Map();
+    const out = !Array.isArray(value) ? value : value.map(run => {
+      const press = run?.onPress;
+      if (typeof press !== 'function') return run;
+      let on = next.get(press) ?? held?.get(press);
+      if (on === undefined) {
+        const remove = this.listen(node, RUN, press);
+        const id = this.listened;
+        this.types[id] = 'press';
+        on = { id, gen: this.gens[id], remove };
+      }
+      next.set(press, on);
+      return { ...run, onPress: [on.id, on.gen] };
+    });
+    if (held !== undefined) for (const [press, on] of held) if (!next.has(press)) on.remove();
+    if (next.size > 0) this.pressed.set(node, next);
+    else this.pressed.delete(node);
+    return out;
+  }
+
+  /** The Host's `release`: the listeners of a Label's runs. @param {Handle} node */
+  release(node) {
+    const held = this.pressed.get(node);
+    if (held === undefined) return;
+    this.pressed.delete(node);
+    for (const on of held.values()) on.remove();
+  }
+
   /** @param {Handle} node @param {string} name @param {(event: any) => void} handler */
   listen(node, name, handler) {
     const s = this.pick();
@@ -1437,6 +1499,7 @@ export class Remote {
     const id = this.spareIds.length > 0 ? /** @type {number} */ (this.spareIds.pop()) : this.nextListener++;
     const gen = ((this.gens[id] ?? 0) + 1) | 0;
     this.gens[id] = gen;
+    this.listened = id;
     this.handlers[id] = handler;
     this.types[id] = name;
     this.on[id] = node;
@@ -1870,7 +1933,7 @@ export class Remote {
   focus(node, mode) {
     const s = this.after(node);
     this.asked++;
-    this.ask(node, s, this.put3(s, FOCUS_NODE, node.id, mode));
+    this.ask(node, s, this.put3(s, FOCUS_NODE, node.id, mode === BLUR ? mode : mode | this.moving));
   }
 
   /** @param {Handle} node @param {number} pointer @param {0 | 1} on */
@@ -1951,6 +2014,10 @@ export class Remote {
     /** @type {number[]} */
     const told = [];
     for (let i = 1; i + 3 < data.length; i += 4) {
+      if (data[i + 2] === SPOT) {
+        if (Array.isArray(data[i + 3])) this.spot = [data[i + 1], ...data[i + 3]];
+        continue;
+      }
       let node = (data[i] === -1 ? this.watching.get(data[i + 1])?.deref() : this.on[data[i]]) ?? null;
       if (data[i] !== -1) while (node !== null && node.id !== data[i + 1]) node = node.parent;
       else if (data[i + 2] === GONE) this.watching.delete(data[i + 1]);
@@ -2026,12 +2093,18 @@ export class Remote {
     /** The pointer whose press ended, its capture with it once the handlers have run, and that dispatch. */
     let ended = -1;
     let ending = -1;
-    $batch(this.root, () => {
-      for (let r = 0, i = 2; r < count; r++, i += RECORD) {
-        this.acked = data[i];
+    let r = 0;
+    const run = () => {
+      for (let i = 2 + r * RECORD, from = r; r < count; r++, i += RECORD) {
         const flags = data[i + 3];
         // A dispatch's records come in a row, in this burst or over several: another's record ends it, so a number the counter gives again (it wraps) is a new one.
         const dispatch = flags >>> 9;
+        // One that moves the focus by itself is a batch of its own: what its handlers changed is done, the focus asked for, before the next.
+        const type = this.types[data[i + 1]];
+        const moving = type === 'pointerdown' ? PRESSED : data[i + 10] === 'Tab' && type !== 'keyup' ? TABBING : 0;
+        if (r > from && (dispatch === 0 || dispatch !== this.dispatch) && (moving !== 0 || this.moving !== 0)) return;
+        this.moving = moving;
+        this.acked = data[i];
         if (dispatch !== 0 && dispatch !== this.dispatch) {
           this.dispatch = dispatch;
           this.event = null;
@@ -2084,7 +2157,12 @@ export class Remote {
           if (failure === null) failure = { error };
         }
       }
-    });
+    };
+    try {
+      while (r < count) $batch(this.root, run);
+    } finally {
+      this.moving = 0;
+    }
     if (ended >= 0) this.captures.delete(ended);
     this.flush();
     if (failure !== null) throw failure.error;

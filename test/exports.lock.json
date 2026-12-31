@@ -140,6 +140,7 @@
     "editOf": "function",
     "jsx": "function",
     "jsxs": "function",
+    "offsetAt": "function",
     "read": "function",
     "reveal": "function",
     "selectText": "function",

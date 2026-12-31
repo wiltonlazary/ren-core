@@ -51,6 +51,8 @@ import { Pace, Eager, RETIRE, modeOf } from './sweep.js';
  * @property {ReadonlySet<string>=} construct The property names `element` needs at creation (a constructor's arguments): a compiled template built through the Host calls passes each instance's values of these in `element`'s props, as the runtime path passes every prop; they are still `set` after.
  * @property {((report: (width: number, height: number, flags: number) => void) => () => void)=} viewport Reports the viewport the root's view lives in (`$viewport`, `$media`): its width and height in CSS pixels and its flags (1: the user prefers a dark color scheme, 2: reduced motion), now and whenever they change; returns the stop. Without it a root's viewport is 0 × 0.
  * @property {((node: any) => { viewport: (report: (width: number, height: number, flags: number) => void) => () => void } | null)=} viewportOf The viewport of the region of the root that `node` is in (an element being built or built), when that region has one of its own (ren-three's panel): an object whose `viewport(report)` reports as the Host's `viewport` does, from now on (it may report the root's until it knows the region: `node` may not be placed yet); null for the root's. `$viewport` and `$media` called while `node` is built read it.
+ * @property {((node: any) => void)=} release Only where the handlers of a Label's `runs` are listened for (a worker's view): lets go of those of `node`.
+ * @property {((node: any, back: boolean) => void)=} onward Moves the focus on from `node`, or what in it has it, as Tab does (Shift+Tab with `back`), within the trap it is in: for a worker's view, whose handler of a Tab moved the focus before the Tab moves on.
  * @property {((node: any) => boolean)=} rtl Whether what `node` holds reads right to left (the way its rows run, by the `dir` around it): what a worker's handlers are told with the arrow keys (`Input.rtl`), as they cannot measure the row.
  * @property {((callback: () => void) => () => void)=} measured Only where what the view measures is told from elsewhere (a worker's view): calls back once the nodes the view reads are told as they lie with every change made so far, and again each time it read one there never told before; returns the cancel. Without it a node read tells how it lies now.
  * @property {(() => Host)=} nest A new renderer for a root nested in this one's views (`<Root>` without `renderer`); its presence says this host's elements can hold a nested root's host element.
@@ -343,7 +345,7 @@ function prop(R, H, node, name, value) {
   }
   // A Label's runs carry handlers too: the host gets them wrapped.
   if (name === 'runs') {
-    const press = pressing(R, H);
+    const press = pressing(R, H, node);
     if (reactive(value)) {
       const source = value;
       bind(R, H, node, name, () => press(read(source)));
@@ -361,20 +363,26 @@ function prop(R, H, node, name, value) {
  * calls it as it did the raw one. A run keeps its wrapped copy while it is the
  * same object, and runs without a handler (or a list with none) pass as
  * they are, so reactive updates rebind nothing they need not.
- * @param {import('rrx-core/core').Graph} R @param {Host} H
+ * A worker's host listens for each, until the owner goes (`release`).
+ * @param {import('rrx-core/core').Graph} R @param {Host} H @param {any} node
  * @returns {(runs: any) => any}
  */
-function pressing(R, H) {
+function pressing(R, H, node) {
   const context = R.ctx;
   const owner = $owner(R);
   /** @type {WeakMap<object, object>} */
   const wrapped = new WeakMap();
+  let held = H.release === undefined || owner === null;
   /** @param {any} run */
   const wrap = run => {
     if (run === null || typeof run !== 'object' || typeof run.onPress !== 'function') return run;
     let copy = wrapped.get(run);
     if (copy === undefined) {
       const handler = run.onPress;
+      if (!held) {
+        held = true;
+        $cleanup(/** @type {any} */ (owner), () => H.release?.(node));
+      }
       /** @type {object} */
       const made = {
         ...run,
