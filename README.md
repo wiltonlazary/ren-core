@@ -999,11 +999,12 @@ on rrx-core's own scheduling:
   names one key without Ctrl, Cmd or Alt (`prevent="key:ArrowDown
   key:Space"`), so a list walked by the arrows leaves the page where it is,
   `key:Mod+<key>` one with Ctrl or Cmd, in lower case (`key:Mod+z`),
+  `wheel:up` and `wheel:down` the wheel's turn that way,
   and `pointerdown` keeps the focus and the selection where they are (what
   takes the focus inside, an Edit or an Action, keeps its own press).
   It cancels on the main thread, synchronously, on the node and what is in
-  it. On the canvases it takes the keys, `pointerdown` and `contextmenu`;
-  the rest they cancel where the renderer handles it.
+  it. On the canvases it takes the keys, the wheel, `pointerdown` and
+  `contextmenu`; the rest they cancel where the renderer handles it.
 - With coalescing (on by default), a burst's superseded dispatches are not
   delivered: the worker hears the burst's dispatches as direct mode would,
   with each run of same-path dispatches of pointer motion, scroll, resize or
