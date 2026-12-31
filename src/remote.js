@@ -42,6 +42,7 @@ import { plan, skeleton } from './core.js';
 import { Mailbox, SIZE as BOX } from './mailbox.js';
 import { reveal } from './reveal.js';
 import { offsetAt } from './caret.js';
+import { textAt } from './text.js';
 import { $focus } from './focus.js';
 
 /** @typedef {import('./port.js').Port} Port */
@@ -1110,8 +1111,11 @@ export class Connection {
     // Once a dispatch: the character pressed, for the nodes that hear it.
     if ((name === 'press' || name === 'click' || name === 'pointerdown') && source?.target != null && source !== this.spotted) {
       this.spotted = source;
-      const on = this.idOf(source.target);
-      const at = on < 0 ? null : offsetAt(this.nodes[on], num(source, 'x'), num(source, 'y'));
+      let on = this.idOf(source.target);
+      let at = on < 0 ? null : offsetAt(this.nodes[on], num(source, 'x'), num(source, 'y'));
+      // A canvas names what is pressed, which may hold the text under the point.
+      const text = at === null ? textAt(source)?.node : null;
+      if (text != null && (on = this.idOf(text)) >= 0) at = offsetAt(this.nodes[on], num(source, 'x'), num(source, 'y'));
       if (at !== null || this.told) boxes.push(listener, on, SPOT, [num(source, 'x'), num(source, 'y'), at ?? -1]);
       this.told = at !== null;
     }

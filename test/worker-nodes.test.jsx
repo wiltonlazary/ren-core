@@ -8,6 +8,7 @@ import { $focus, offsetAt, $moves, $surface, Show, View, Action, Edit, Label } f
 import { $signal, $read, $write, $batch, $dispose, $root } from 'rrx-core';
 import { serve } from 'ren-core/worker';
 import { connect } from 'ren-core/remote';
+import { TEXT } from 'ren-core/host';
 import { Tree, find } from './fixtures/tree.js';
 
 /** The tags of the host that take the focus. */
@@ -322,6 +323,23 @@ describe('a worker\'s nodes', () => {
     s.send(real, 'press', { x: 90, y: 5 });
     await s.idle();
     assert.deepEqual(seen, [['pointerdown', 2, null, null], ['pointermove', null, null, null], ['press', 4, null, null], ['press', null, null, null]]);
+  });
+
+  it('know the character of the text drawn under a press on what holds it, where the renderer tells the text', async t => {
+    /** @type {any} */
+    let label = null;
+    /** @type {any[]} */
+    const seen = [];
+    const s = await served(t, () => <row onPress={(/** @type {any} */ e) => seen.push(offsetAt(label, e.clientX, e.clientY))}><Label ref={(/** @type {any} */ n) => (label = n)} text="abcdef" /></row>);
+    const [row, text] = [s.real('row'), s.real('Label')];
+    text.offsetAt = (/** @type {number} */ x) => Math.round(x / 10);
+    const root = { [TEXT]: { at: (/** @type {any} */ e) => (e.x < 60 ? { node: text, text: 'abcdef', pressed: true } : null) } };
+    row.getRootNode = () => root;
+    s.send(row, 'press', { x: 21, y: 5 });
+    await s.idle();
+    s.send(row, 'press', { x: 90, y: 5 });
+    await s.idle();
+    assert.deepEqual(seen, [2, null]);
   });
 
   it("hear the presses of a Label's runs, as they come and go, before those of the Label", async t => {
