@@ -192,8 +192,10 @@ function at(parent, fn) {
  * Pending shows its content, not its fallback; a build's content is placed):
  * a shown value that waits there holds its update (a transition). `holds`
  * is true where new content that waits keeps the old content in place: under
- * a Pending that shows its content.
- * @typedef {{ wait: () => void, settle: () => void, revealed: () => boolean, holds: () => boolean }} Boundary
+ * a Pending that shows its content. `along` (a build's) runs what shows
+ * elsewhere for that content (a Portal's nodes) as it is placed: now where
+ * nothing holds it, never when it is dropped.
+ * @typedef {{ wait: () => void, settle: () => void, revealed: () => boolean, holds: () => boolean, along?: (show: () => void) => void }} Boundary
  */
 
 /** The nearest boundary: an internal, fixed context layer. */
@@ -1317,6 +1319,7 @@ function region(R, H, source, out, inside, adopt) {
       text = u.shown;
       unplaced = nodes;
       place();
+      if (u.probe !== null) u.probe.land();
     });
     raise(failed);
   };
@@ -1496,6 +1499,8 @@ class Probe {
     /** The count as a signal, made when a gate first reads a wait. @type {import('rrx-core/core').Writable<number> | null} */
     this.count = null;
     this.closed = false;
+    /** What shows elsewhere once its content is placed. @type {(() => void)[] | null} */
+    this.held = null;
   }
   /** The context layer that makes this probe the boundary. @param {import('rrx-core/core').Graph} R */
   layer(R) {
@@ -1529,11 +1534,23 @@ class Probe {
     if (this.count === null) this.count = $writable($signal(this.R, this.n));
     return $read(this.count) > 0;
   }
+  /** @param {() => void} show */
+  along(show) {
+    if (!this.closed && this.holds()) (this.held ??= []).push(show);
+    else if (this.outer?.along !== undefined) this.outer.along(show);
+    else show();
+  }
   close() {
     this.closed = true;
     const count = this.count;
     this.count = null;
     if (count !== null) $discard(count);
+  }
+  /** Its content is placed: what shows elsewhere with it does. */
+  land() {
+    const held = this.held;
+    this.held = null;
+    if (held !== null) for (const show of held) this.along(show);
   }
 }
 
@@ -2517,12 +2534,23 @@ export function Portal(props) {
   const detach = H.attach !== undefined ? H.attach(target) : null;
   /** @type {any} */
   let place = null;
+  let open = true;
+  const show = () => {
+    if (!open || place === null) return;
+    for (const n of nodes) H.insert(target, n, place);
+    H.remove(target, place);
+    place = null;
+    // What its regions changed meanwhile had nowhere to go.
+    reattach(R);
+  };
   try {
     // Its place, held while its children are built: a portal among them opens after it.
     H.insert(target, (place = H.marker()), null);
     at(target, () => $enter(scope, () => resolve(R, H, props.children, nodes, false)));
-    for (const n of nodes) H.insert(target, n, place);
-    H.remove(target, place);
+    // With the content it is built with: at once, or as an update that waits is placed.
+    const boundary = $lookup(R, PENDING_BOUNDARY);
+    if (boundary?.along !== undefined) boundary.along(show);
+    else show();
   } catch (error) {
     // Children that throw, or a target that refuses one, leave nothing open:
     // the nodes in, its place, the scope, the target as a delegation root.
@@ -2541,11 +2569,11 @@ export function Portal(props) {
   const span = nodes.length > 0 ? new Range(nodes[0], nodes[nodes.length - 1], nodes) : null;
   // The nodes leave their container when the owner stops or is retired
   // (background disposal: its scope is swept later with the owner's).
-  let open = true;
   const shut = () => {
     if (!open) return;
     open = false;
-    if (span !== null) for (const n of rangeNodes(H, span)) if (H.parent(n) === target) H.remove(target, n);
+    if (place !== null) H.remove(target, place);
+    else if (span !== null) for (const n of rangeNodes(H, span)) if (H.parent(n) === target) H.remove(target, n);
     if (detach !== null) detach();
   };
   const record = eager(R, owner, shut);

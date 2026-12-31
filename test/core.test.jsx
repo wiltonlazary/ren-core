@@ -386,6 +386,54 @@ describe('ren-core without a renderer package', () => {
     dispose();
   });
 
+  it('shows a Portal with the update it is built in: once that is placed, or never', () => {
+    const H = Tree();
+    const layer = /** @type {any} */ (H.layer());
+    const R = Root('main');
+    const id = $signal(R, 0);
+    const on = $signal(R, false);
+    /** @type {((r: any) => void)[]} */
+    const done = [];
+    const Page = (/** @type {{ of: number }} */ props) => {
+      const user = $task(R, () => props.of, (_, complete) => void done.push(complete));
+      return (
+        <page>
+          <Portal>
+            <sheet>{() => String(props.of)}<Show when={on}><more>+</more></Show></sheet>
+            <Portal><tip>{() => String(props.of)}</tip></Portal>
+          </Portal>
+          <name>{() => $read(user)}</name>
+        </page>
+      );
+    };
+    const box = H.element('box', null);
+    const dispose = mount(H, () => (
+      <Pending fallback={<wait>…</wait>}>
+        <Portal><under>u</under></Portal>
+        {() => ($read(id) === 0 ? <first>first</first> : <Page of={$read(id)} />)}
+        {() => ($read(id) === 0 ? null : <Portal><over>o</over></Portal>)}
+      </Pending>
+    ), box, { root: R });
+    assert.equal(text(box), 'first');
+    $write(id, 1);
+    assert.equal(text(box), 'first', 'the update waits');
+    assert.equal(find(layer, 'sheet').length + find(layer, 'tip').length, 0, 'and what it shows over the page');
+    $write(on, true);
+    // A newer update takes its place before it was ever shown.
+    $write(id, 2);
+    assert.equal(find(layer, 'sheet').length, 0);
+    done[1]({ ok: true, value: ' ada' });
+    assert.equal(text(box), ' ada');
+    assert.equal(find(layer, 'sheet').map(text).join(), '2+', 'one, with what it changed while it waited');
+    assert.deepEqual(layer.children.filter((/** @type {any} */ c) => !c.tag.startsWith('#')).map((/** @type {any} */ c) => c.tag), ['under', 'sheet', 'tip', 'over'], 'in the order they were built');
+    $write(on, false);
+    assert.equal(find(layer, 'sheet').map(text).join(), '2');
+    $write(id, 0);
+    assert.deepEqual(layer.children.map((/** @type {any} */ c) => c.tag).filter((/** @type {string} */ g) => !g.startsWith('#')), ['under']);
+    dispose();
+    assert.deepEqual(layer.children, [], 'nothing left, a held one\'s place neither');
+  });
+
   it("removes what a view's top-level regions and lists showed later when the mount's dispose runs", () => {
     const H = Tree();
     const R = Root('main');
