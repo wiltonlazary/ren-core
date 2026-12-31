@@ -950,9 +950,7 @@ export class Connection {
         continue;
       }
       // Out of the view, it may come back.
-      let top = w.node;
-      while (top !== null && top !== this.nodes[0] && top !== this.nodes[1]) top = parentOf(top) ?? null;
-      if (top === null) continue;
+      if (!this.shown(w.node)) continue;
       const from = boxes.length;
       if (w.what === SCROLL) scrolls(boxes, -1, number, w.node);
       else place(boxes, -1, number, w.node);
@@ -963,6 +961,17 @@ export class Connection {
     }
     for (const number of waiting) boxes.push(-1, number, TOLD, []);
     if (boxes.length > 1) this.port.postMessage(boxes, NOTHING);
+  }
+
+  /** Whether a node is in the view: under its container or its layer, or in a surface of its own (a panel in a scene) there. @param {any} node */
+  shown(node) {
+    let top = node;
+    for (let n = node; n !== null; n = parentOf(n) ?? null) {
+      if (n === this.nodes[0] || n === this.nodes[1]) return true;
+      top = n;
+    }
+    const surface = typeof top.getRootNode === 'function' ? top.getRootNode() : null;
+    return surface != null && surface !== top && (surface.root === top || surface.overlay === top);
   }
 
   /** A Label's runs, the listener of each that is pressed as its `onPress`. @param {any} runs */
