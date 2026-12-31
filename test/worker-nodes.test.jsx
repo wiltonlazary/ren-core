@@ -271,6 +271,24 @@ describe('a worker\'s nodes', () => {
     assert.deepEqual(await focused('key', { key: 'Enter' }), ['asked']);
   });
 
+  it('hear a drag with what it carries, and the files of the drop', async t => {
+    /** @type {any[]} */
+    const seen = [];
+    const heard = (/** @type {any} */ e) => seen.push([e.type, e.files, e.types, e.x]);
+    const s = await served(t, () => <row onDragEnter={heard} onDragLeave={heard} onDrop={heard} onPress={heard} />);
+    const row = s.real('row');
+    const file = new File(['abc'], 'a.txt', { type: 'text/plain' });
+    s.send(row, 'dragenter', { files: 2, types: ['text/plain', ''], x: 4 });
+    s.send(row, 'dragleave', { files: 0, types: [], x: 5 });
+    s.send(row, 'drop', { files: [file], x: 6 });
+    s.send(row, 'press', { x: 7 });
+    await s.idle();
+    const [dropped] = seen[2][1];
+    assert.deepEqual([dropped.name, dropped.type, await dropped.text()], ['a.txt', 'text/plain', 'abc']);
+    seen[2][1] = 1;
+    assert.deepEqual(seen, [['dragenter', 2, ['text/plain', ''], 4], ['dragleave', 0, [], 5], ['drop', 1, undefined, 6], ['press', undefined, undefined, 7]]);
+  });
+
   it('know the character a press was on, at its point', async t => {
     /** @type {any} */
     let label = null;

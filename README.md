@@ -299,12 +299,11 @@ const dispose = render(() => <App />, document.getElementById('app'), { root });
   laid out and whenever its size changes: a ResizeObserver's on the DOM,
   after layout on the canvases, across a worker too), and `onDrop` with the
   `files` dropped on the item (and `x`, `y`), bubbling from the item under
-  the pointer, on the main thread (files do not cross to a worker), and
-  the drag before it: `onDragEnter`, `onDragOver` and `onDragLeave`
+  the pointer, and the drag before it: `onDragEnter`, `onDragOver` and `onDragLeave`
   (`DragLike`: `x`, `y`, `files`, how many files the drag carries, and
   `types`, their MIME types, as far as the platform tells before the drop),
   bubbling as the DOM's (the next item's enter comes before the last one's
-  leave; a drop ends the drag without a leave), on the main thread only:
+  leave; a drop ends the drag without a leave), across a worker too:
   ren-dom maps the DOM's own, a canvas hit-tests its element's to its
   items. The platform's file dialog is the browser's `<input type="file">`, which a
   component opens itself the same way on every renderer. What a primitive

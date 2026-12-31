@@ -222,6 +222,7 @@ const PAGE = 4;
 const GONE = 5;
 const TOLD = 6;
 const SPOT = 7;
+const FILES = 8;
 /** The coalescing name of CONTENT. */
 const CONTENT_NAME = -1;
 
@@ -722,6 +723,10 @@ export class Input {
     this.defaultPrevented = (more & 32) !== 0;
     /** Whether the node it is heard on reads right to left; undefined where the renderer does not say. @type {boolean | undefined} */
     this.rtl = (more & 64) !== 0 ? (more & 128) !== 0 : undefined;
+    /** A drop's files; how many a drag carries, before it, and their MIME types. @type {any} */
+    this.files = undefined;
+    /** @type {string[] | undefined} */
+    this.types = undefined;
     /** The buttons held, as the DOM's `buttons`. */
     this.buttons = more >>> 8;
     /** The pointer's id, as the DOM's (1 for an event of none). */
@@ -990,6 +995,8 @@ export class Remote {
     this.dispatch = 0;
     /** Where in a text the last press was: its node's id, x, y and the offset. @type {number[] | null} */
     this.spot = null;
+    /** What the drags and drops told carry, by their events' numbers. @type {Map<number, any[]>} */
+    this.carried = new Map();
     /** What moves the focus by itself, while it is handled: a press (PRESSED), a Tab (TABBING); 0 for none. */
     this.moving = 0;
     /** @type {Input | null} */
@@ -2020,6 +2027,10 @@ export class Remote {
         if (Array.isArray(data[i + 3])) this.spot = [data[i + 1], ...data[i + 3]];
         continue;
       }
+      if (data[i + 2] === FILES) {
+        if (Array.isArray(data[i + 3])) this.carried.set(data[i + 3][0], data[i + 3]);
+        continue;
+      }
       let node = (data[i] === -1 ? this.watching.get(data[i + 1])?.deref() : this.on[data[i]]) ?? null;
       if (data[i] !== -1) while (node !== null && node.id !== data[i + 1]) node = node.parent;
       else if (data[i + 2] === GONE) this.watching.delete(data[i + 1]);
@@ -2126,6 +2137,11 @@ export class Remote {
         input.currentTarget = node;
         input.at = data[i + 14];
         input.other = data[i + 15];
+        const carried = this.carried.get(data[i]);
+        if (carried !== undefined) {
+          input.files = carried[1];
+          input.types = carried[2];
+        }
         if (event !== null) {
           // The value stays with one that hears nothing of it (a closed shadow root's field, from the document).
           if (input.value === null) input.value = event.value;
@@ -2164,6 +2180,7 @@ export class Remote {
       while (r < count) $batch(this.root, run);
     } finally {
       this.moving = 0;
+      this.carried.clear();
     }
     if (ended >= 0) this.captures.delete(ended);
     this.flush();

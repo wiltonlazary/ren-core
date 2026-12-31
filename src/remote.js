@@ -115,6 +115,8 @@ const GONE = 5;
 const TOLD = 6;
 /** Where in its text a press was: x, y and the offset. */
 const SPOT = 7;
+/** What a drag carries, or a drop: the event's number, its files (how many, before the drop) and their types. */
+const FILES = 8;
 /** Frames polled for an answer in the mailbox after forwarding input. */
 const POLLS = 3;
 /** A record's flags word: six flag bits, a wheel's deltaMode in two, a focus's focusVisible in one, and above them the dispatch number, below 2**30 (it wraps). */
@@ -144,6 +146,8 @@ const SUPERSEDED = /** @type {Record<string, number>} */ ({
   wheel: 2,
 });
 
+/** The drag's events, which carry files. */
+const DRAGGED = new Set(['dragenter', 'dragover', 'dragleave', 'drop']);
 /** Events whose handlers may read their node's box: the worker is told it with each. */
 const PLACED = new Set(['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerenter', 'pointerleave', 'pointerover', 'pointerout', 'mousedown', 'mousemove', 'mouseup', 'mouseenter', 'mouseleave', 'mouseover', 'mouseout', 'press', 'click', 'dblclick', 'contextmenu', 'wheel', 'scroll', 'resize', 'move', 'dragstart', 'drag', 'dragenter', 'dragover', 'dragleave', 'dragend', 'drop', 'touchstart', 'touchmove', 'touchend', 'touchcancel']);
 /** Events an Edit's selection may be read in. */
@@ -1138,6 +1142,7 @@ export class Connection {
     // A resize carries the new border box's width and height where a pointer carries x and y.
     const size = source != null && source.type === 'resize';
     this.tell(listener, id, source);
+    if (event?.files !== undefined && DRAGGED.has(this.heard[listener])) this.boxes.push(listener, id, FILES, [seq, event.files, event.types]);
     this.track(id, source);
     if (source?.type === 'pointerdown') this.press = source;
     else if (source?.key === 'Tab' && source.type !== 'keyup') this.tab = source;
