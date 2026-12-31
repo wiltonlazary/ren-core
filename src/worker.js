@@ -65,7 +65,8 @@
 //     FOCUS node mode (focus the node, its first or last focusable, or take
 //       the focus from it)   CAPTURE node pointer on (keep a pointer on it,
 //       or let it go)   SCROLL node axis num   SELECT node start end back
-//       WATCH node number (tell its box from now on, by that number)
+//       WATCH node number what (tell its box, or how far it scrolls, from
+//       now on, by that number)
 //       (each done, in order with the REVEALs, once the message is applied
 //       and presented)
 //     PLAN plan side (a compiled template's tree, once per plan, urgent)
@@ -100,7 +101,7 @@
 // handlers read them there: the box of the node a pointer event, a press, a
 // scroll, a resize or a move is heard on, a resize's scrolling node's too,
 // and an Edit's caret row and selection; with listener -1 and a WATCH's
-// number for the id, the box of a node the view reads, once asked for and
+// number for the id, the box or scroll of a node the view reads, once asked for and
 // before any later EVENT when it is another; [FOCUS, id, asks] when the focused
 // node is another, or once FOCUS records were answered (asks: how many),
 // [RETURN, ops, nums | null, apply ms, present ms, records, number, late],
@@ -160,7 +161,7 @@ const SCROLL_NODE = 28;
 const SELECT_NODE = 29;
 const WATCH_NODE = 30;
 /** Words per record, by opcode. */
-const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3, 3, 4, 4, 5, 3]);
+const SIZE = new Int32Array([0, 5, 3, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 5, 2, 2, 3, 4, 5, 5, 3, 2, 3, 3, 4, 4, 5, 4]);
 
 // Messages.
 const BATCH = 1;
@@ -301,14 +302,25 @@ export class Handle {
    * @returns {{ x: number, y: number, left: number, top: number, right: number, bottom: number, width: number, height: number }}
    */
   getBoundingClientRect() {
-    if (this.told?.watched !== true) hostOf(this)?.watch(this);
+    this.reads(BOX);
     const b = this.told?.box ?? NOWHERE;
     return { x: b[0], y: b[1], left: b[0], top: b[1], right: b[0] + b[2], bottom: b[1] + b[3], width: b[2], height: b[3] };
   }
 
+  /** Asks to be told what the view reads here, from the first time on. @param {number} what */
+  reads(what) {
+    if (((this.told?.watched ?? 0) & (1 << what)) === 0) hostOf(this)?.watch(this, what);
+  }
+
+  /** How far it is scrolled and the sizes it scrolls within, once told. */
+  get scrolls() {
+    this.reads(SCROLL);
+    return this.told?.scroll;
+  }
+
   /** How far it is scrolled down, as last told; setting it asks the main thread, which clamps it and sends `scroll`. */
   get scrollTop() {
-    return this.told?.scroll?.[1] ?? 0;
+    return this.scrolls?.[1] ?? 0;
   }
 
   set scrollTop(top) {
@@ -317,7 +329,7 @@ export class Handle {
 
   /** How far it is scrolled across, as `scrollTop`. */
   get scrollLeft() {
-    return this.told?.scroll?.[0] ?? 0;
+    return this.scrolls?.[0] ?? 0;
   }
 
   set scrollLeft(left) {
@@ -338,20 +350,20 @@ export class Handle {
 
   /** The width inside its border and bar, as last told. */
   get clientWidth() {
-    return this.told?.scroll?.[2] ?? 0;
+    return this.scrolls?.[2] ?? 0;
   }
 
   get clientHeight() {
-    return this.told?.scroll?.[3] ?? 0;
+    return this.scrolls?.[3] ?? 0;
   }
 
   /** The width of what it scrolls, as last told. */
   get scrollWidth() {
-    return this.told?.scroll?.[4] ?? 0;
+    return this.scrolls?.[4] ?? 0;
   }
 
   get scrollHeight() {
-    return this.told?.scroll?.[5] ?? 0;
+    return this.scrolls?.[5] ?? 0;
   }
 
   /** A field's value and a box's check, as the last event heard on it told them; undefined before. */
@@ -501,8 +513,8 @@ class Told {
   constructor() {
     /** Its border box: x, y, width, height. @type {number[] | null} */
     this.box = null;
-    /** Whether its box is told before every event: the view read it. */
-    this.watched = false;
+    /** What is told before every event, as the view read it: a bit for the box, one for the scroll. */
+    this.watched = 0;
     /** That box on the page, for a node in a panel of a scene. @type {number[] | null} */
     this.page = null;
     /** How far it is scrolled (left, top), the size inside its border and that of what it scrolls. @type {number[] | null} */
@@ -881,7 +893,7 @@ export class Remote {
     hosts.set(this.container, this).set(this.portal, this);
     /** What its nodes are shown on: their `getRootNode()`. */
     this.surface = new Surface(this);
-    /** The nodes whose box the view reads, by the number they were asked for with; one the view let go is collected. @type {Map<number, WeakRef<Handle>>} */
+    /** The nodes whose box or scroll the view reads, by the number they were asked for with; one the view let go is collected. @type {Map<number, WeakRef<Handle>>} */
     this.watching = new Map();
     this.watches = 0;
     /** The focused node: told by the main thread as an id until it is asked for (a number), or as the view just asked. @type {Handle | number | null} */
@@ -1872,12 +1884,12 @@ export class Remote {
     this.ask(node, s, this.put5(s, SELECT_NODE, node.id, start, end, back));
   }
 
-  /** Asks for a node's box, now and whenever an event finds it another. @param {Handle} node */
-  watch(node) {
-    (node.told ??= new Told()).watched = true;
+  /** Asks for a node's box or scroll, now and whenever an event finds it another. @param {Handle} node @param {number} what */
+  watch(node, what) {
+    (node.told ??= new Told()).watched |= 1 << what;
     const s = this.after(node);
     this.watching.set(++this.watches, new WeakRef(node));
-    this.ask(node, s, this.put3(s, WATCH_NODE, node.id, this.watches));
+    this.ask(node, s, this.put4(s, WATCH_NODE, node.id, this.watches, what));
   }
 
   /** The focused node of the view, or null. @returns {Handle | null} */

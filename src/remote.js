@@ -301,7 +301,7 @@ export class Connection {
     this.owners = [];
     /** The nodes heard scrolling, with their listener: what is resized in one tells how far it scrolls. @type {Map<any, number>} */
     this.scrollers = new Map();
-    /** The nodes whose box the worker read, by its number of them: the node, its id and its box and page as last told. @type {Map<number, { node: any, id: number, told: string }>} */
+    /** The nodes whose box the worker read, or how far it scrolls, by its number of them: the node, its id, which of the two (`SCROLL`, else the box) and what was last told. @type {Map<number, { node: any, id: number, what: number, told: string }>} */
     this.watched = new Map();
     /** What the next events' handlers read of their nodes. @type {any[]} */
     this.boxes = [BOXES];
@@ -860,8 +860,8 @@ export class Connection {
           i += 5;
           break;
         case WATCH_NODE:
-          this.asks.push(op, nodes[ops[i + 1]], ops[i + 1], ops[i + 2], 0);
-          i += 3;
+          this.asks.push(op, nodes[ops[i + 1]], ops[i + 1], ops[i + 2], ops[i + 3]);
+          i += 4;
           break;
         default:
           throw new Error(`REN remote: unknown operation ${op} at word ${i}`);
@@ -895,7 +895,7 @@ export class Connection {
         else if (op === FOCUS_NODE) this.focus(node, asks[i + 2]);
         else if (op === CAPTURE_NODE) this.capture(node, asks[i + 2], asks[i + 3] === 1);
         else if (op === SCROLL_NODE) node[asks[i + 2] === 1 ? 'scrollTop' : 'scrollLeft'] = asks[i + 3];
-        else if (op === WATCH_NODE) read = this.watched.set(asks[i + 3], { node, id: asks[i + 2], told: '' }) !== null;
+        else if (op === WATCH_NODE) read = this.watched.set(asks[i + 3], { node, id: asks[i + 2], what: asks[i + 4], told: '' }) !== null;
         else if (op === SELECT_NODE) node.setSelectionRange?.(asks[i + 2], asks[i + 3], asks[i + 4] === 1 ? 'backward' : 'forward');
       } catch (error) {
         if (failure === null) failure = { error };
@@ -911,7 +911,7 @@ export class Connection {
     if (failure !== null) throw failure.error;
   }
 
-  /** Tells the worker the boxes it reads that are others than it was told. */
+  /** Tells the worker the boxes and the scrolls it reads that are others than it was told. */
   measure() {
     /** @type {any[]} */
     const boxes = [BOXES];
@@ -926,7 +926,8 @@ export class Connection {
       while (top !== null && top !== this.nodes[0] && top !== this.nodes[1]) top = parentOf(top) ?? null;
       if (top === null) continue;
       const from = boxes.length;
-      place(boxes, -1, number, w.node);
+      if (w.what === SCROLL) scrolls(boxes, -1, number, w.node);
+      else place(boxes, -1, number, w.node);
       let now = '';
       for (let i = from + 3; i < boxes.length; i += 4) now += boxes[i].join() + ';';
       if (now === w.told) boxes.length = from;

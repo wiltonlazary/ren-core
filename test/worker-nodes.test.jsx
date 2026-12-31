@@ -129,11 +129,16 @@ describe('a worker\'s nodes', () => {
     s.send(s.real('row'), 'key', { key: 'a' });
     await s.idle();
     assert.deepEqual([seen, measured], [[0, 9], 2]);
+    Object.assign(real, { scrollTop: 4, scrollLeft: 0, clientWidth: 10, clientHeight: 10, scrollWidth: 10, scrollHeight: 90 });
+    assert.equal(far.scrollHeight, 0, 'how far it scrolls the same way');
+    await s.idle();
+    await s.idle();
+    assert.deepEqual([far.scrollTop, far.clientHeight, far.scrollHeight], [4, 10, 90]);
     $write(shown, false);
     await s.idle();
     s.send(s.real('row'), 'key', { key: 'a' });
     await s.idle();
-    assert.deepEqual([seen, measured], [[0, 9, 9], 2], 'out of the view, it is not measured');
+    assert.deepEqual([seen, measured], [[0, 9, 9], 3], 'out of the view, it is not measured');
   });
 
   it('are the target of an event on them, or the nearest the view holds, and hold the value it tells', async t => {

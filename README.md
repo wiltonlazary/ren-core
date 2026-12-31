@@ -951,7 +951,8 @@ on rrx-core's own scheduling:
   `getBoundingClientRect()` is the node's box as each pointer event, press,
   scroll, resize and move heard on it found it, told before its handlers
   run; zero before the first. Once read, it is told anew before the handlers
-  of any event the view hears, where it is another. What follows a box hears the node's
+  of any event the view hears, where it is another; so is what a scroller
+  tells below. What follows a box hears the node's
   `onResize` (or `$resizes`: its first event comes once it is laid out) and
   `$moves`. `scrollTop` and `scrollLeft` (settable), `clientWidth`,
   `clientHeight`, `scrollWidth` and `scrollHeight` are told with a scroll
