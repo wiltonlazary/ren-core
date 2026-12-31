@@ -181,6 +181,48 @@ describe('a worker\'s nodes', () => {
     assert.deepEqual(seen, [0, 10, 50]);
   });
 
+  it('measured: a scroll the view set since it asked reads as it was when the boxes were told, and as set after', async t => {
+    /** @type {any} */
+    let strip = null;
+    /** @type {any} */
+    let item = null;
+    /** @type {any} */
+    let H = null;
+    const s = await served(t, () => ((H = $surface()), (
+      <strip ref={(/** @type {any} */ n) => (strip = n)}>
+        <item ref={(/** @type {any} */ n) => (item = n)} />
+      </strip>
+    )));
+    const real = s.real('strip');
+    Object.assign(real, { scrollLeft: 0, scrollTop: 0, clientWidth: 100, scrollWidth: 400, clientHeight: 10, scrollHeight: 10 });
+    s.real('item').getBoundingClientRect = () => ({ x: 150 - real.scrollLeft, y: 0, width: 20, height: 10 });
+    /** @type {number[][]} */
+    const seen = [];
+    const read = () => void seen.push([strip.scrollLeft, item.getBoundingClientRect().x]);
+    H.measured(read);
+    for (let i = 0; i < 4; i++) await s.idle();
+    seen.length = 0;
+    H.measured(read);
+    await Promise.resolve(); // posted
+    strip.scrollLeft = 30;
+    await s.idle();
+    assert.deepEqual([seen, strip.scrollLeft], [[[0, 150]], 30]);
+    // Asked after it, both are told as it leaves them.
+    H.measured(read);
+    for (let i = 0; i < 2; i++) await s.idle();
+    assert.deepEqual([seen, strip.scrollLeft], [[[0, 150], [30, 120]], 30]);
+    // Set again by what was called back, it reads as set from there on.
+    H.measured(() => {
+      read();
+      strip.scrollLeft = 80;
+      seen.push([strip.scrollLeft]);
+    });
+    await Promise.resolve(); // posted
+    strip.scrollLeft = 60;
+    await s.idle();
+    assert.deepEqual([seen.slice(2), strip.scrollLeft], [[[30, 120], [80]], 80]);
+  });
+
   it('are the target of an event on them, or the nearest the view holds, and hold the value it tells', async t => {
     /** @type {any[]} */
     const seen = [];

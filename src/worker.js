@@ -352,6 +352,7 @@ export class Handle {
     const host = Number.isFinite(offset) ? hostOf(this) : undefined;
     if (host === undefined) return;
     host.scroll(this, axis, offset);
+    if (host.waiting.size > 0) host.scrolled.add(this);
     // Read back as set, within the ends last told, until the main thread tells where it went.
     const told = (this.told ??= new Told());
     const at = (told.scroll = told.scroll?.slice() ?? [0, 0, 0, 0, 0, 0]);
@@ -537,6 +538,8 @@ class Told {
     this.page = null;
     /** How far it is scrolled (left, top), the size inside its border and that of what it scrolls. @type {number[] | null} */
     this.scroll = null;
+    /** Those the main thread told last, whatever the view set since. @type {number[] | null} */
+    this.lay = null;
     /** @type {string | undefined} */
     this.value = undefined;
     /** @type {boolean | undefined} */
@@ -926,6 +929,8 @@ export class Remote {
     this.reads = 0;
     /** What waits for the boxes, by number. @type {Map<number, { callback: () => void, left: number, off: boolean }>} */
     this.waiting = new Map();
+    /** The nodes the view scrolled while something waited. @type {Set<Handle>} */
+    this.scrolled = new Set();
     /** The focused node: told by the main thread as an id until it is asked for (a number), or as the view just asked. @type {Handle | number | null} */
     this.active = null;
     /** Whether the last node told of its way reads right to left. @type {boolean | undefined} */
@@ -1991,7 +1996,16 @@ export class Remote {
     this.waiting.delete(number);
     if (wait.off || this.closed || this.root.closed) return;
     const read = this.reads;
-    $batch(this.root, wait.callback);
+    // The boxes told lie as before a scroll the view set since: for the callback, that scroll reads as before it too.
+    /** @type {{ told: Told, lay: number[], set: number[] }[]} */
+    const held = [];
+    for (const { told } of this.scrolled) if (told?.lay != null && told.scroll !== null) held.push({ told, set: told.scroll, lay: (told.scroll = told.lay) });
+    if (this.waiting.size === 0) this.scrolled.clear();
+    try {
+      $batch(this.root, wait.callback);
+    } finally {
+      for (const { told, set, lay } of held) if (told.scroll === lay) told.scroll = set;
+    }
     if (this.reads !== read && --wait.left > 0 && !wait.off) this.wait(wait);
     this.flush();
   }
@@ -2041,7 +2055,7 @@ export class Remote {
       if (data[i + 2] === BOX) own.box = values;
       else if (data[i + 2] === CARET) own.caret = values;
       else if (data[i + 2] === SELECTION) own.selection = values;
-      else if (data[i + 2] === SCROLL) own.scroll = values;
+      else if (data[i + 2] === SCROLL) own.scroll = own.lay = values;
       else if (data[i + 2] === PAGE) own.page = values;
     }
     for (const number of told) this.answered(number);

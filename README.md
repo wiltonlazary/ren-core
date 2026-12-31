@@ -954,7 +954,9 @@ on rrx-core's own scheduling:
   tells below. A measurement after the view changed goes in the host's
   `measured(callback)` (`$surface().measured`, there in a worker only): it
   calls back once the nodes the view reads are told as they lie with every
-  change made so far, and again each time it read one never told before. What follows a box hears the node's
+  change made so far, and again each time it read one never told before; a
+  scroll the view set after it asked reads there as it was when the boxes
+  were told. What follows a box hears the node's
   `onResize` (or `$resizes`: its first event comes once it is laid out) and
   `$moves`. `scrollTop` and `scrollLeft` (settable), `clientWidth`,
   `clientHeight`, `scrollWidth` and `scrollHeight` are told with a scroll
